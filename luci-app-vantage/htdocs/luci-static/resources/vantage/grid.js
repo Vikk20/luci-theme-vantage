@@ -24,6 +24,8 @@ var writeFolds = kit.writeFolds;
 var writeLayouts = kit.writeLayouts;
 var writeChartStyle = kit.writeChartStyle;
 var writePathForm = kit.writePathForm;
+var encodeProviders = kit.encodeProviders;
+var writeProviders = kit.writeProviders;
 var writeBackdrop = kit.writeBackdrop;
 
 var METHODS = {
@@ -291,6 +293,7 @@ var METHODS = {
 	/* the options of /etc/config/vantage_theme this dashboard stands for */
 	viewValues: function() {
 		var self = this, out = { chart: this.chartStyle, path: this.pathForm };
+		if (this.tilePick) out.providers = encodeProviders(this.tilePick);
 		[ 'wide', 'mid', 'narrow' ].forEach(function(tier) {
 			[ false, true ].forEach(function(wired) {
 				var k = layout.key(tier, wired);
@@ -354,6 +357,76 @@ var METHODS = {
 		return E('div', { 'class': 'vt-edit-field' }, [ E('label', { 'for': 'vt-path-form' }, [ _('Network path') ]), pick ]);
 	},
 
+	/* The providers' rows under Customize (#308): every one this login may
+	   ask, and those picked that it cannot (not installed, or not granted
+	   to it), which keep their place until someone clears them here. */
+	providerRows: function() {
+		var self = this, all = this.tileAll, pick = this.tilePick || this.tileIds || [];
+		if (!all) return [];
+		return all.concat(pick.filter(function(id) { return all.indexOf(id) < 0; })).sort().map(function(id) {
+			var there = all.indexOf(id) >= 0;
+			return { id: id, on: pick.indexOf(id) >= 0, text: there ? self.tileName(id) : _('%s (not available)').format(id) };
+		});
+	},
+
+	/* made again only when a row comes, goes or is renamed: the box in
+	   use keeps the focus */
+	paintProviders: function() {
+		var self = this, box = this.el.editProviders, rows = this.providerRows();
+		if (!box) return;
+		var key = JSON.stringify(rows.map(function(r) { return [ r.id, r.text ]; }));
+		if (box.vtKey !== key) {
+			var had = document.activeElement, focus = null;
+			Object.keys(this.providerBoxes || {}).forEach(function(id) { if (self.providerBoxes[id] === had) focus = id; });
+			this.providerBoxes = Object.create(null);
+			dom.content(box, !rows.length ? [] : [
+				E('legend', {}, [ _('Tiles from other packages') ]),
+				E('span', { 'class': 'vt-hint' }, [ _('Up to %d at once').format(layout.EXTRA_MAX) ])
+			].concat(rows.map(function(r) {
+				var c = self.providerBoxes[r.id] = E('input', { 'type': 'checkbox', 'change': function(ev) { self.pickProvider(r.id, ev.target.checked); } });
+				return E('label', { 'class': 'vt-edit-provider' }, [ c, E('span', {}, [ r.text ]) ]);
+			})));
+			box.vtKey = key;
+			if (focus != null) (this.providerBoxes[focus] || this.el.editDone).focus();
+		}
+		box.hidden = !rows.length;
+		var full = rows.filter(function(r) { return r.on; }).length >= layout.EXTRA_MAX;
+		rows.forEach(function(r) {
+			var c = self.providerBoxes[r.id];
+			c.checked = r.on;
+			c.disabled = full && !r.on;
+		});
+	},
+
+	/* One provider in or out. The rest of the pick stands, with the ids
+	   this login cannot ask. A new one is asked at once, and its tile
+	   comes with its answer. */
+	pickProvider: function(id, on) {
+		var self = this, pick = (this.tilePick || this.tileIds || []).filter(function(x) { return x !== id; });
+		if (on && pick.length >= layout.EXTRA_MAX) { this.paintProviders(); return; }
+		var name = this.tileName(id);
+		this.tilePick = on ? pick.concat(id).sort() : pick;
+		writeProviders(this.tilePick);
+		this.viewChanged('providers');
+		if (!on) {
+			this.tileIds = (this.tileIds || []).filter(function(x) { return x !== id; });
+			this.showProviders(this.tileAnswers());
+			this.announce(_('%s hidden').format(name));
+			return;
+		}
+		this.paintProviders();
+		this.askTiles().then(function(answers) {
+			self.showProviders(answers);
+			if (self.tilePick.indexOf(id) >= 0) self.announce(_('%s shown').format(self.tileName(id)));
+		});
+	},
+
+	showProviders: function(answers) {
+		if (this.lastRaw) this.lastRaw.provided = answers;
+		this.rerender();
+		this.doLayout();
+	},
+
 	/* the network path's backdrop, picked under Customize; under the
 	   Vantage theme it is in Appearance instead (menu-vantage.js) */
 	buildBackdropPick: function() {
@@ -412,6 +485,7 @@ var METHODS = {
 		el.editBar = E('div', { 'class': 'vt-editbar', 'role': 'region', 'aria-label': _('Customize the dashboard'), 'hidden': 'hidden' }, [
 			E('div', { 'class': 'vt-editbar-text' }, [ E('strong', {}, [ _('Customize the dashboard') ]), el.editHint, el.editNote ]),
 			el.editHidden,
+			el.editProviders = E('fieldset', { 'class': 'vt-edit-providers', 'hidden': 'hidden' }),
 			E('div', { 'class': 'vt-edit-picks' }, [ this.buildChartPick(), this.buildPathPick(), this.buildBackdropPick() ]),
 			E('div', { 'class': 'vt-editbar-actions' }, [
 				E('button', { 'type': 'button', 'class': 'vt-btn', 'click': function() {
@@ -489,6 +563,7 @@ var METHODS = {
 			: l.tier === 'mid' ? (every ? _('Drag a tile by its handle or use its buttons. Done saves it for medium screens in every browser.') : _('Drag a tile by its handle or use its buttons. Saved in this browser for medium screens.'))
 			: every ? _('Drag a tile by its handle or use its buttons. Done saves it for narrow screens in every browser.') : _('Drag a tile by its handle or use its buttons. Saved in this browser for narrow screens.'));
 		this.el.root.classList.toggle('vt-edit-1col', l.cols === 1);
+		this.paintProviders();
 		shown.forEach(function(e, i) {
 			var o = self.ov[e.id];
 			o.up.disabled = i === 0;
