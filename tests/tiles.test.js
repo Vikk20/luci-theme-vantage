@@ -348,6 +348,7 @@ test('the pick (#308): a provider swapped for another is asked no more and the o
 		assert.equal(store['vantage.providers.v1'], 'dns sqm ups');
 		assert.deepEqual([ c.asked('ups'), c.asked('modem') ], [ 1, 1 ]);
 		assert.equal(said.length, 1);
+		assert.equal(said[0], 'ups shown');
 		for (let i = 0; i < 20; i++) await c.poll(5e3);
 		assert.equal(c.asked('modem'), 1, 'cleared: not polled');
 		assert.ok(c.asked('ups') > 1);
@@ -389,6 +390,140 @@ test('the pick (#308): one this login cannot ask keeps its place, through anothe
 		assert.deepEqual(await c.poll(0), {});
 		assert.deepEqual(c.self.providerRows(), []);
 		assert.deepEqual(store, {});
+	});
+}));
+
+async function openPicker(c) {
+	c.fresh();
+	await c.poll(0);
+	return Object.assign(c.self, {
+		layouts: {}, chartStyle: 'overlay', pathForm: 'full',
+		setEditing() {}, chartHide() {}, paintChart() {}
+	});
+}
+
+test('the pick (#315): Done in a second tab saves only its chart and leaves the first tab its provider change', () => tilePolls(async c => {
+	four(c);
+	const attrs = Object.assign({ 'data-vt-look-providers': 'dns modem sqm' }, SAVES);
+	await withPick({ attrs, takes: true }, async (store, sent) => {
+		/* Separate views share the same origin's storage. Both loaded before the edit. */
+		const a = await openPicker(c), b = await openPicker(c);
+		await pick(a, 'modem', false);
+		await pick(a, 'ups', true);
+		assert.equal(store['vantage.providers.v1'], 'dns sqm ups');
+
+		b.setChartStyle('lanes');
+		assert.equal(b.saveView(), true);
+		sent[0].done(true);
+		assert.deepEqual(JSON.parse(store['vantage.view.unsaved']), [ 'providers' ]);
+		assert.equal(b.saveView(), false, 'closing after a successful save stops here');
+		assert.equal(a.saveView(), true);
+		assert.deepEqual(sent.map(d => ({ ...d.values })), [
+			{ chart: 'lanes' },
+			{ providers: 'dns sqm ups' }
+		]);
+		sent[1].done(true);
+		assert.ok(!('vantage.view.unsaved' in store));
+	});
+}));
+
+test('the pick (#315): a save in flight cannot clear a newer pick, and a reload can still save it', () => tilePolls(async c => {
+	four(c);
+	await withPick({ attrs: SAVES, takes: true }, async (store, sent) => {
+		const a = await openPicker(c), b = await openPicker(c);
+		await pick(a, 'modem', false);
+		assert.equal(a.saveView(), true);
+		assert.deepEqual(sent[0].values, { providers: 'dns sqm' });
+		await pick(b, 'dns', false);
+		sent[0].done(true);
+		assert.deepEqual(JSON.parse(store['vantage.view.unsaved']), [ 'providers' ]);
+		assert.equal(a.saveView(), false, 'the older tab must not send its stale pick again');
+		const fresh = await openPicker(c);
+		assert.equal(fresh.saveView(), true);
+		assert.deepEqual(sent[1].values, { providers: 'modem sqm' });
+		sent[1].done(true);
+		assert.ok(!('vantage.view.unsaved' in store));
+	});
+}));
+
+test('the pick (#315): an edit in this tab while saving is sent on the next close, including none', () => tilePolls(async c => {
+	four(c);
+	await withPick({ attrs: SAVES, takes: true }, async (store, sent) => {
+		const a = await openPicker(c);
+		await pick(a, 'modem', false);
+		assert.equal(a.saveView(), true);
+		await pick(a, 'dns', false);
+		await pick(a, 'sqm', false);
+		assert.equal(a.saveView(), true);
+		assert.equal(sent.length, 1, 'one write at a time');
+		sent[0].done(true);
+		assert.equal(a.saveView(), true);
+		assert.deepEqual(sent[1].values, { providers: '-' });
+		sent[1].done(true);
+		assert.ok(!('vantage.view.unsaved' in store));
+	});
+}));
+
+test('the pick (#315): a missing provider has no tile and is never announced as shown', () => tilePolls(async c => {
+	four(c);
+	await withPick({ attrs: SAVES }, async () => {
+		await c.poll(0);
+		await pick(c.self, 'modem', false);
+		const answer = c.answer.ups;
+		c.answer.ups = () => Promise.reject(new Error(GONE.replace('.dns/', '.ups/')));
+		const first = await pick(c.self, 'ups', true);
+		const row = c.self.providerRows().find(r => r.id === 'ups');
+		const m = {};
+		c.self.noteTiles(m, c.self.tileAnswers(), c.t);
+		assert.equal(m.extra.includes('xups'), false);
+
+		/* The service returns. A first "not found" remains final for this page. */
+		c.answer.ups = answer;
+		await c.poll(3600e3);
+		await pick(c.self, 'ups', false);
+		const second = await pick(c.self, 'ups', true);
+		assert.equal(c.asked('ups'), 1);
+		assert.equal(c.self.tileAnswers().ups, undefined);
+		c.fresh();
+		const reloaded = await c.poll(0);
+		assert.ok(reloaded.ups.data, 'the restored service answers after a reload');
+		assert.equal(c.asked('ups'), 2);
+		assert.deepEqual(first.concat(second).filter(s => s === 'ups shown'), []);
+		assert.deepEqual(row, { id: 'ups', on: true, text: 'ups (not available)' });
+		assert.deepEqual(first, [ row.text ]);
+		assert.deepEqual(second, [ row.text ]);
+	});
+}));
+
+test('the pick (#315): selecting a tile hidden in this layout does not announce it as shown', () => tilePolls(async c => {
+	four(c);
+	await withPick({}, async () => {
+		await c.poll(0);
+		await pick(c.self, 'modem', false);
+		c.self.lay = { list: [ { id: 'xups', hide: true } ] };
+		assert.deepEqual(await pick(c.self, 'ups', true), [ 'ups hidden' ]);
+		assert.ok(c.self.tileAnswers().ups.data);
+		assert.equal(c.self.providerRows().find(r => r.id === 'ups').text, 'ups');
+	});
+}));
+
+test('the pick (#315): the poll deadline does not confirm a provider that later denies access', () => tilePolls(async c => {
+	four(c);
+	await withPick({}, async () => {
+		await c.poll(0);
+		await pick(c.self, 'modem', false);
+		let reject;
+		c.answer.ups = () => new Promise((resolve, fail) => { reject = fail; });
+		const said = await pick(c.self, 'ups', true);
+		c.timers.at(-1).f();
+		await new Promise(r => setImmediate(r));
+		assert.deepEqual(said, [], 'still waiting for the first answer');
+		reject(new Error('RPC call to vantage.tile.ups/status failed with ubus code 6: Permission denied'));
+		await new Promise(r => setImmediate(r));
+		assert.equal(c.self.providerRows().find(r => r.id === 'ups').text, 'ups (not available)');
+		assert.equal((await c.poll(5e3)).ups, undefined);
+		assert.equal(c.asked('ups'), 1);
+		assert.deepEqual(said, []);
 	});
 }));
 

@@ -175,9 +175,12 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   `chart`, `path`, `providers` and `layout_<class>[_wired]`: Done
   under Customize saves what it changed and the router doesn't have yet
   (`vantage.view.unsaved`, kept across a failed save or a reload; until
-  then this browser's copy stands), by handing it to the theme (`vantage:view-save`), which writes it once. If
-  that fails Customize stays open with a note: Done tries again, and Esc
-  or the Customize button leaves without saving.
+  then this browser's copy stands), by handing it to the theme
+  (`vantage:view-save`), which writes it once. Tabs share that pending
+  list. Done checks each value against the browser's copy before sending
+  it and again before clearing it, so an older tab leaves a newer edit
+  pending. If a save fails, Customize stays open with a note. Done
+  tries again, and Esc or the Customize button leaves without saving.
   The template passes them on as `data-vt-look-chart`,
   `data-vt-look-path`, `data-vt-look-providers` and
   `data-vt-look-layout`, logged in only and in their form only (`path`:
@@ -1875,7 +1878,9 @@ the contract. For provider authors: [`docs/TILES.md`](TILES.md).
   the three, and only clearing its box takes it out, so another change
   by such a login cannot drop it. A read of the ACL that failed shows no
   list. A provider cleared is no longer asked; one picked is asked at
-  once, and its tile comes with its answer.
+  once, and its tile comes with its answer. If the first call reports
+  a missing object or denies access, Customize marks the provider
+  unavailable for this page and keeps its checkbox selected.
 - **The call.** One helper, `tileCall(id)`, makes the object from the
   fixed prefix and the id, checks it again against
   `^vantage\.tile\.[a-z]{1,7}$`, and declares only `status`, without

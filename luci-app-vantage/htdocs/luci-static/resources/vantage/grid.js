@@ -290,14 +290,16 @@ var METHODS = {
 		txt(this.el.editNote, text);
 	},
 
-	/* the options of /etc/config/vantage_theme this dashboard stands for */
-	viewValues: function() {
-		var self = this, out = { chart: this.chartStyle, path: this.pathForm };
-		if (this.tilePick) out.providers = encodeProviders(this.tilePick);
+	/* The options shown here, or the browser's latest copy across tabs. */
+	viewValues: function(stored) {
+		var layouts = stored ? kit.readLayouts() : this.layouts;
+		var pick = stored ? kit.readProviders() : this.tilePick;
+		var out = { chart: stored ? kit.readChartStyle() : this.chartStyle, path: stored ? kit.readPathForm() : this.pathForm };
+		if (pick) out.providers = encodeProviders(pick);
 		[ 'wide', 'mid', 'narrow' ].forEach(function(tier) {
 			[ false, true ].forEach(function(wired) {
 				var k = layout.key(tier, wired);
-				out[layout.option(k)] = self.layouts[k] && self.layouts[k].length ? layout.encode(self.layouts[k]) : 'default';
+				out[layout.option(k)] = layouts[k] && layouts[k].length ? layout.encode(layouts[k]) : 'default';
 			});
 		});
 		return out;
@@ -310,21 +312,32 @@ var METHODS = {
 		if (list.indexOf(opt) < 0) writeUnsaved(list.concat(opt));
 	},
 
+	/* The pending list is shared. Only send or clear an option while this
+	   tab still shows the pending value, including after a reload. */
+	pendingView: function() {
+		var keys = readUnsaved(), out = {};
+		if (!keys.length || !lookSaves()) return out;
+		var now = this.viewValues(), stored = this.viewValues(true);
+		keys.forEach(function(k) {
+			if (now[k] != null && now[k] === stored[k]) out[k] = now[k];
+		});
+		return out;
+	},
+
 	/* Done: what changed goes to the theme in one write. True while that
 	   runs: Customize closes when it is saved, and stays open with a note
 	   if it was not, so the pick can be saved again. */
 	saveView: function() {
-		var self = this, now = this.viewValues(), out = {};
 		if (this.viewSaving) return true;
-		readUnsaved().forEach(function(k) { out[k] = now[k]; });
+		var self = this, out = this.pendingView();
 		if (!Object.keys(out).length) return false;
 		this.viewSaving = offerView(out, function(ok) {
 			self.viewSaving = false;
 			self.viewFailed = !ok;
 			if (!ok) { self.editNote(_('Could not save this for every browser. Try again.')); return; }
 			/* anything changed since it was sent goes out on this close */
-			var then = self.viewValues();
-			writeUnsaved(readUnsaved().filter(function(k) { return then[k] !== out[k]; }));
+			var then = self.pendingView();
+			writeUnsaved(readUnsaved().filter(function(k) { return out[k] == null || then[k] !== out[k]; }));
 			self.setEditing(false);
 		});
 		return this.viewSaving;
@@ -364,7 +377,8 @@ var METHODS = {
 		var self = this, all = this.tileAll, pick = this.tilePick || this.tileIds || [];
 		if (!all) return [];
 		return all.concat(pick.filter(function(id) { return all.indexOf(id) < 0; })).sort().map(function(id) {
-			var there = all.indexOf(id) >= 0;
+			var state = self.tileState && self.tileState[id];
+			var there = all.indexOf(id) >= 0 && !(state && state.off);
 			return { id: id, on: pick.indexOf(id) >= 0, text: there ? self.tileName(id) : _('%s (not available)').format(id) };
 		});
 	},
@@ -417,7 +431,11 @@ var METHODS = {
 		this.paintProviders();
 		this.askTiles().then(function(answers) {
 			self.showProviders(answers);
-			if (self.tilePick.indexOf(id) >= 0) self.announce(_('%s shown').format(self.tileName(id)));
+			if (self.tilePick.indexOf(id) < 0) return;
+			var state = self.tileState && self.tileState[id];
+			if (!answers[id] || (state && state.off)) self.announce(_('%s (not available)').format(id));
+			else if (self.tileHidden(id)) self.announce(_('%s hidden').format(self.tileName(id)));
+			else if (state && state.answered) self.announce(_('%s shown').format(self.tileName(id)));
 		});
 	},
 
