@@ -13,6 +13,11 @@ packages are listed at
   packages, Customize now lists them all and lets you choose which three
   show. Only those are polled. Until you choose, the first three by ID
   show as before. A chosen one that is missing keeps its place.
+- **Firewall Overview** (#321). When a side router shares its only
+  active LAN with a private upstream gateway, masquerading alone no
+  longer marks that LAN as exposed to the internet. Check the upstream
+  firewall for IPv4 and IPv6. Input warnings now explain how changing
+  the policy can block access to LuCI and SSH.
 
 ## 1.4.0 - 2026-12-18
 
