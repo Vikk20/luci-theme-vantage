@@ -123,7 +123,9 @@
  * URL-safe expressions
  *   string literals without a scheme or with http/https/mailto/tel (after
  *   removing the whitespace and control characters browsers ignore),
- *   L.url(...)/L.resource(...) (also via .apply/.call), a concatenation or
+ *   L.url(...)/L.resource(...) (also via .apply/.call),
+ *   URL.createObjectURL(new Blob([ ... ], { type: 'application/json' })) with
+ *   that literal type (never HTML or SVG), a concatenation or
  *   template whose first part is a literal starting with '/x', '#', '?', './'
  *   or '../', or is L.url(...), and anything traced to those.
  *
@@ -790,6 +792,17 @@ class Program {
 		return this.chain(u, a, b, kind);
 	}
 
+	/* new Blob([ ... ], { type: 'application/json' }), its type written there */
+	jsonBlob(u, a, b) {
+		const T = u.tokens;
+		if (!isId(T[a], 'new') || !isId(T[a + 1], 'Blob') || !isP(T[a + 2], '(') || u.match[a + 2] !== b - 1) return false;
+		const args = splitTop(u, a + 3, b - 1, ',');
+		if (args.length !== 2 || !isP(T[args[1][0]], '{') || u.match[args[1][0]] !== args[1][1] - 1) return false;
+		const en = this.objEntries(u, args[1][0], args[1][1]);
+		return en.length === 1 && en[0].kind === 'value' && en[0].key === 'type' && en[0].ve - en[0].vs === 1 &&
+			T[en[0].vs].t === 'str' && T[en[0].vs].v === 'application/json';
+	}
+
 	/* `function ...{}` / arrow spanning exactly [a, b) */
 	fnLiteral(u, a, b) {
 		const T = u.tokens;
@@ -967,6 +980,9 @@ class Program {
 		}
 		if (K.base === 'url') {
 			if (cn && /^L\.(url|resource)(\.apply|\.call)?$/.test(cn)) return true;
+			/* a file to download: only of a type no browser runs as a page */
+			if (plainPath && recvText === 'URL' && name === 'createObjectURL' && args.length === 1)
+				return this.jsonBlob(u, args[0][0], args[0][1]);
 		}
 		if (K.base === 'fn') {
 			if (cn === 'L.bind' || cn === 'ui.createHandlerFn') return true;

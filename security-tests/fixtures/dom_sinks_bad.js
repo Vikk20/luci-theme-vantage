@@ -283,4 +283,9 @@ function badCss(el, x, sheet, doc) {
 	var u3 = new window.URL(L.url('admin'), location.href);
 	u3.host = x; // expect-violation
 	location.pathname += x; // expect-violation
+	E('a', { 'href': URL.createObjectURL(new Blob([ x ], { type: 'text/html' })) }); // expect-violation
+	E('a', { 'href': URL.createObjectURL(new Blob([ x ], { type: x })) }); // expect-violation
+	E('a', { 'href': URL.createObjectURL(new Blob([ x ])) }); // expect-violation
+	E('a', { 'href': URL.createObjectURL(new Blob([ x ], { type: 'application/json', type: 'text/html' })) }); // expect-violation
+	E('a', { 'href': URL.createObjectURL(x) }); // expect-violation
 }
