@@ -1489,7 +1489,7 @@ function scanUnit(prog, u, report) {
 	/* tag: E()'s, where known. Only <a download> takes a blob's URL */
 	const attrObject = (as, ae, what, anim, tag) => {
 		const entries = prog.objEntries(u, as, ae);
-		const download = tag === 'a' && entries.some((en) => en.kind === 'value' && String(en.key).toLowerCase() === 'download');
+		const download = tag === 'a' && entries.some((en) => (en.kind === 'value' || en.kind === 'shorthand') && String(en.key).toLowerCase() === 'download');
 		for (const en of entries) {
 			if (en.kind === 'spread') flag(en.at, 'dom-attr', `${what}: attribute object uses spread (keys cannot be checked)`, [en.at]);
 			else if (en.kind === 'computed') flag(en.at, 'dom-attr', `${what}: attribute object uses a computed key \`${text(en.at, u.match[en.at] + 1)}\``, [en.at]);

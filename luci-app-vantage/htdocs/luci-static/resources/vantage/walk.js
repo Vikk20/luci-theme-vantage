@@ -33,12 +33,13 @@ var MAX_MARKS = 200;
 var MAX_ROOMS = 24;
 var MAX_SRCS = 64;
 var ROOM_LEN = 32;
-/* no reading for longer than this is a gap: three samples of this
-   router's own radios (every 5 s, every 10 s on a stable Low-power
-   dashboard: kit.sampleMs), three reports of an access point (the
-   collector fetches one every 10 s at most; on a Low-power router it is
-   asked every 30 s) */
-function localGap() { return 3 * kit.sampleMs(); }
+/* no reading for longer than this is a gap: three polls of this router's
+   own radios; on a Low-power router, where a page left idle is polled
+   every 30 s on the first tick after that (kit.LOW_IDLE_POLL_MS), one idle
+   poll and two ticks, so a poll a tick late is none. Three reports of an
+   access point (the collector fetches one every 10 s at most; on a
+   Low-power router it is asked every 30 s) */
+function localGap() { return lowPower() ? kit.LOW_IDLE_POLL_MS + 2 * kit.POLL_S * 1000 : 3 * kit.POLL_S * 1000; }
 var AP_GAP_MS = 35 * 1000;
 var AP_GAP_LOW_MS = 95 * 1000;
 /* a report's time is its answer's less its age in whole seconds, so the
@@ -52,6 +53,11 @@ var OVERLAP_MS = 3 * 1000;
 var STEP_MS = kit.FAST_S * 1000;
 var JITTER_MS = 250;
 var BANDS = [ '2g', '5g', '6g', '60g' ];
+/* and null, where the band is not known */
+var KINDS = BANDS.concat(null);
+/* the bands with a line colour of their own (app.css), others in grey */
+var LINED = [ '2g', '5g', '6g' ];
+function kind(band) { var i = BANDS.indexOf(band); return i < 0 ? BANDS.length : i; }
 /* why there is no reading: not read or no report, the client on none of
    the lists, two lists that both may hold it, the tab hidden, the walk
    paused or the page loaded again */
@@ -65,22 +71,42 @@ function record(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 /* A walk: { v, sid, mac, at (when it began, ms), seen (its last event),
    from (a reading older than this is not taken), fast, running,
    on (the access point the last full poll found the client on, '' for
-   this router, null before one did), hidden (the tab is),
-   rooms: [ name ], marks: [ [ ms, room ] ], srcs: [ { ap (its id, '' for
+   this router, null before one did), rooms: [ name ], marks: [ [ ms, room ] ], srcs: [ { ap (its id, '' for
    this router), name, band, channel, ssid } ], samples: [ [ ms, dBm, src ] ],
    gaps: [ [ from, to, why ] ], open: [ from, why ] or null }. The times in
    the lists are from `at` on */
 function create(mac, sid, now) {
-	return { v: 1, sid: sid, mac: mac, at: now, seen: 0, from: 0, fast: false, running: true, on: null, hidden: false, rooms: [], marks: [], srcs: [], samples: [], gaps: [], open: null };
+	return { v: 1, sid: sid, mac: mac, at: now, seen: 0, from: 0, fast: false, running: true, on: null, rooms: [], marks: [], srcs: [], samples: [], gaps: [], open: null };
 }
 
 function full(w) {
 	return w.samples.length >= MAX_SAMPLES || w.gaps.length >= MAX_GAPS || w.marks.length >= MAX_MARKS || w.srcs.length >= MAX_SRCS;
 }
 
+/* a full walk ends at t, whichever limit it reached */
+function capped(w, t) { if (full(w)) stop(w, w.at + t); }
+
+function lastSample(w) { return w.samples[w.samples.length - 1] || null; }
+
+/* the last reading's access point ('' for this router), null before one */
+function lastAp(w) { var l = lastSample(w); return l ? w.srcs[l[2]].ap : null; }
+
+/* no reading for longer than limit by t, since the last one or the resume */
+function stale(w, t, limit) { var l = lastSample(w); return t - Math.max(w.from, l ? l[0] : 0) > limit; }
+
+/* the closed gaps and the open one up to now */
+function allGaps(w) { return w.open && w.seen > w.open[0] ? w.gaps.concat([ [ w.open[0], w.seen, w.open[1] ] ]) : w.gaps; }
+
+/* the times at which a gap ended: what follows is not joined to before */
+function gapEnds(w) {
+	var out = Object.create(null);
+	w.gaps.forEach(function(g) { out[g[1]] = true; });
+	return out;
+}
+
 /* from here on there is no reading, until the next one */
 function miss(w, t, why) {
-	var last = w.samples[w.samples.length - 1];
+	var last = lastSample(w);
 	if (w.open) {
 		/* the first reason stands, but for one that says more */
 		if (why === 'paused' || (why === 'hidden' && w.open[1] !== 'paused')) w.open[1] = why;
@@ -110,12 +136,21 @@ function sameSrc(a, b) { return a.ap === b.ap && a.name === b.name && a.band ===
 
 /* a reading: { at (ms), signal, src }. Taken once, in order, and not from
    before the walk (or its resume); limit: what is a gap since the last */
+/* the same reading again: a report still there, or this router's lists
+   read again within the 2 s step */
+function repeat(w, t, src) {
+	var last = lastSample(w);
+	if (!last) return false;
+	if (t <= last[0]) return true;
+	/* only against a reading of the same list: a report's time may fall
+	   just before this router's next read */
+	return lastAp(w) === src.ap && t - last[0] < (src.ap ? SAME_REPORT_MS : STEP_MS - JITTER_MS);
+}
+
 function take(w, r, limit) {
-	var t = Math.round(r.at - w.at), last = w.samples[w.samples.length - 1], i;
-	if (!w.running || w.hidden || full(w) || t < w.from || !whole(r.signal, -120, -1)) return false;
-	/* the same reading again: a report still there, or the poll just after the 2 s lane */
-	if (last && (t <= last[0] || (!r.src.ap && t - last[0] < STEP_MS - JITTER_MS) || (r.src.ap && w.srcs[last[2]].ap === r.src.ap && t - last[0] < SAME_REPORT_MS))) return false;
-	if (!w.open && t - (last ? last[0] : w.from) > limit) miss(w, t, 'missing');
+	var t = Math.round(r.at - w.at), i;
+	if (!w.running || full(w) || t < w.from || !whole(r.signal, -120, -1) || repeat(w, t, r.src)) return false;
+	if (!w.open && stale(w, t, limit)) miss(w, t, 'missing');
 	if (w.open) {
 		if (t > w.open[0]) w.gaps.push([ w.open[0], t, w.open[1] ]);
 		w.open = null;
@@ -124,7 +159,7 @@ function take(w, r, limit) {
 	if (i === w.srcs.length) w.srcs.push(r.src);
 	w.samples.push([ t, r.signal, i ]);
 	w.seen = Math.max(w.seen, t);
-	if (full(w)) stop(w, w.at + w.seen);
+	capped(w, w.seen);
 	return true;
 }
 
@@ -140,8 +175,7 @@ function mark(w, name, now) {
 	if (last && last[1] === i) return false;
 	w.marks.push([ t, i ]);
 	w.seen = t;
-	/* the last mark there is room for ends the walk, as the last sample does */
-	if (full(w)) stop(w, w.at + t);
+	capped(w, t);
 	return true;
 }
 
@@ -205,24 +239,31 @@ function apCands(mac, aps, at) {
 /* One poll: o.local and o.aps are the two lists above, o.missing says that
    a list could not be read, o.now when, o.low the Low-power router */
 function note(w, o) {
-	if (!w.running || w.hidden) return false;
-	var t = o.now - w.at, last = w.samples[w.samples.length - 1], apGap = o.low ? AP_GAP_LOW_MS : AP_GAP_MS;
-	var all = o.local.concat(o.aps), got = pick(all), was = last ? w.srcs[last[2]].ap : null;
+	var t = o.now - w.at;
+	/* hidden (from is ahead) or stopped: nothing of now */
+	if (!w.running || t < w.from) return false;
+	var all = o.local.concat(o.aps), got = pick(all), was = lastAp(w);
 	/* this router's list failed and the client was on it: an access
 	   point that still lists it says nothing of now */
-	if (got && got.src.ap && o.localMissing && last && !was) got = null, all = [];
-	if (!got) { w.on = null; miss(w, t, all.length ? 'overlap' : o.missing ? 'missing' : 'gone'); return false; }
-	if (!whole(got.signal, -120, -1)) { miss(w, t, 'missing'); return false; }
+	if (got && got.src.ap && o.localMissing && was === '') {
+		got = null;
+		all = [];
+	}
+	if (!got) {
+		w.on = null;
+		miss(w, t, all.length ? 'overlap' : o.missing ? 'missing' : 'gone');
+		return false;
+	}
 	/* where the client is follows from the lists alone, whatever the
 	   last reading's time: the 2 s lane reads none but this router's */
 	w.on = got.src.ap;
-	if (take(w, got, got.src.ap || was ? apGap : localGap())) return true;
-	/* it moved, and the report that says so was made before the last
-	   reading here (this router listed it still): when it moved is not
-	   known, so a gap until the next report */
-	if (last && was !== got.src.ap) { miss(w, t, 'missing'); return false; }
-	/* a report seen before: a gap only once it is old */
-	if (w.running && !w.open && t - (last ? last[0] : w.from) > (got.src.ap ? apGap : localGap())) miss(w, t, 'missing');
+	var limit = got.src.ap || was ? (o.low ? AP_GAP_LOW_MS : AP_GAP_MS) : localGap();
+	if (take(w, got, limit)) return true;
+	/* a bad signal; or it moved, and the report that says so was made
+	   before the last reading here (this router listed it still): when it
+	   moved is not known, so a gap until the next report. Else a report
+	   seen before, a gap only once it is old */
+	if (!whole(got.signal, -120, -1) || (was !== null && was !== got.src.ap) || (!w.open && stale(w, t, limit))) miss(w, t, 'missing');
 	w.seen = Math.max(w.seen, t);
 	return false;
 }
@@ -233,11 +274,14 @@ function median(v) {
 	return n % 2 ? v[i] : Math.round((v[i - 1] + v[i]) / 2);
 }
 
-/* in which room a time was: the last one marked by then, or -1 */
-function roomAt(w, t) {
-	var r = -1;
-	for (var i = 0; i < w.marks.length && w.marks[i][0] <= t; i++) r = w.marks[i][1];
-	return r;
+/* the room of each sample: the last one marked by then, or -1. Both
+   lists rise in time, so one pass */
+function roomsOf(w) {
+	var k = 0, at = -1;
+	return w.samples.map(function(s) {
+		while (k < w.marks.length && w.marks[k][0] <= s[0]) at = w.marks[k++][1];
+		return at;
+	});
 }
 
 /* -> { rooms: [ { name, n, bands: [ { band, n, median, weakest } ], aps:
@@ -246,23 +290,22 @@ function roomAt(w, t) {
    point across a gap is one, but in no room: where it was is not known.
    no5: read on 2.4 GHz alone, which is what was observed and no more */
 function summary(w) {
-	var rooms = w.rooms.map(function(name) { return { name: name, n: 0, read: [], aps: [], moves: 0 }; }), moves = [];
-	var ended = Object.create(null);
-	w.gaps.forEach(function(g) { ended[g[1]] = true; });
+	var rooms = w.rooms.map(function(name) { return { name: name, n: 0, read: KINDS.map(function() { return []; }), aps: [], moves: 0 }; }), moves = [];
+	var ended = gapEnds(w), where = roomsOf(w);
 	w.samples.forEach(function(s, i) {
-		var src = w.srcs[s[2]], at = roomAt(w, s[0]), r = at >= 0 ? rooms[at] : null, p = i ? w.srcs[w.samples[i - 1][2]] : null;
+		var src = w.srcs[s[2]], r = where[i] >= 0 ? rooms[where[i]] : null, p = i ? w.srcs[w.samples[i - 1][2]] : null;
 		if (p && p.ap !== src.ap) {
 			moves.push({ t: s[0], from: p.name, to: src.name, gap: !!ended[s[0]] });
 			if (r && !ended[s[0]]) r.moves++;
 		}
 		if (!r) return;
 		r.n++;
-		r.read.push({ band: src.band, signal: s[1] });
+		r.read[kind(src.band)].push(s[1]);
 		if (r.aps.indexOf(src.name) < 0) r.aps.push(src.name);
 	});
 	return { moves: moves, rooms: rooms.map(function(r) {
-		var bands = BANDS.concat(null).map(function(b) {
-			var v = r.read.filter(function(x) { return x.band === b; }).map(function(x) { return x.signal; });
+		var bands = KINDS.map(function(b, i) {
+			var v = r.read[i];
 			return v.length ? { band: b, n: v.length, median: median(v), weakest: Math.min.apply(null, v) } : null;
 		}).filter(Boolean);
 		return { name: r.name, n: r.n, aps: r.aps, moves: r.moves, no5: bands.length === 1 && bands[0].band === '2g', bands: bands };
@@ -271,8 +314,7 @@ function summary(w) {
 
 /* the runs of samples without a gap or a change of band between them, to draw */
 function runs(w) {
-	var out = [], ended = Object.create(null), was = null;
-	w.gaps.forEach(function(g) { ended[g[1]] = true; });
+	var out = [], ended = gapEnds(w), was = null;
 	w.samples.forEach(function(s) {
 		var b = w.srcs[s[2]].band, r = out[out.length - 1];
 		if (!r || ended[s[0]]) out.push({ band: b, pts: [ s ] });
@@ -286,14 +328,15 @@ function runs(w) {
 /* what Export writes. Without `ids` nothing that names the client or the
    network: no MAC and no SSID */
 function exported(w, ids, name) {
-	var sum = summary(w), sec = function(t) { return Math.round(t / 100) / 10; };
+	var sum = summary(w), where = roomsOf(w), sec = function(t) { return Math.round(t / 100) / 10; };
+	var apOut = function(n) { return n || 'router'; };
 	var out = { format: 'vantage-walk', v: 1, started: new Date(w.at).toISOString(), seconds: sec(w.seen),
-		rooms: sum.rooms.map(function(r) { return { name: r.name, samples: r.n, bands: r.bands, accessPoints: r.aps.map(function(n) { return n || 'router'; }), moves: r.moves, only24GHzObserved: r.no5 }; }),
+		rooms: sum.rooms.map(function(r) { return { name: r.name, samples: r.n, bands: r.bands, accessPoints: r.aps.map(apOut), moves: r.moves, only24GHzObserved: r.no5 }; }),
 		marks: w.marks.map(function(m) { return { t: sec(m[0]), room: w.rooms[m[1]] }; }),
-		moves: sum.moves.map(function(m) { return { t: sec(m.t), from: m.from || 'router', to: m.to || 'router', duringGap: m.gap }; }),
-		gaps: w.gaps.concat(w.open && w.seen > w.open[0] ? [ [ w.open[0], w.seen, w.open[1] ] ] : []).map(function(g) { return { from: sec(g[0]), to: sec(g[1]), why: g[2] }; }),
-		samples: w.samples.map(function(s) {
-			var src = w.srcs[s[2]], r = roomAt(w, s[0]), x = { t: sec(s[0]), signal: s[1], band: src.band, channel: src.channel, accessPoint: src.name || 'router', room: r >= 0 ? w.rooms[r] : null };
+		moves: sum.moves.map(function(m) { return { t: sec(m.t), from: apOut(m.from), to: apOut(m.to), duringGap: m.gap }; }),
+		gaps: allGaps(w).map(function(g) { return { from: sec(g[0]), to: sec(g[1]), why: g[2] }; }),
+		samples: w.samples.map(function(s, i) {
+			var src = w.srcs[s[2]], x = { t: sec(s[0]), signal: s[1], band: src.band, channel: src.channel, accessPoint: apOut(src.name), room: where[i] >= 0 ? w.rooms[where[i]] : null };
 			if (ids) x.ssid = src.ssid;
 			return x;
 		}) };
@@ -365,8 +408,8 @@ var METHODS = {
 		var w = this.walk;
 		if (!w || !w.running || !this.m) return;
 		if (!raw) {
-			var t = Date.now() - w.at, last = w.samples[w.samples.length - 1];
-			if (!w.hidden && t - Math.max(w.from, last ? last[0] : 0) > localGap()) { miss(w, t, 'missing'); keep(w); }
+			var t = Date.now() - w.at;
+			if (stale(w, t, this.walkOnAp() ? (lowPower() ? AP_GAP_LOW_MS : AP_GAP_MS) : localGap())) { miss(w, t, 'missing'); keep(w); }
 			if (this.walkShown()) this.paintWalk();
 			return;
 		}
@@ -379,33 +422,29 @@ var METHODS = {
 
 	/* on an access point, by the last reading or by the last full poll */
 	walkOnAp: function() {
-		var w = this.walk, last = w && w.samples[w.samples.length - 1];
-		return !!(w && (w.on || (last && w.srcs[last[2]].ap)));
-	},
-
-	/* a full poll is out or due on this tick: it reads the same station
-	   lists, so the 2 s lane leaves them to it */
-	walkFullDue: function() {
-		var since = Date.now() - (this.fullAt || 0);
-		return !!this.fetching || since < 0 || since >= kit.POLL_S * 1000 - JITTER_MS * 2;
+		var w = this.walk;
+		return !!(w && (w.on || lastAp(w)));
 	},
 
 	/* readings every 2 s: only where asked for, for a client on this
 	   router's own radios, and never on a Low-power router */
 	walkMayFast: function() { return !lowPower() && !this.walkOnAp(); },
 
-	/* the interfaces to read every 2 s (walkLane), [] for none */
+	/* the interfaces to read every 2 s, [] for none */
 	walkWants: function() {
 		var w = this.walk, out = [];
-		if (!w || !w.running || !w.fast || w.hidden || document.hidden || !w.samples.length || !this.walkMayFast() || this.walkFullDue()) return out;
-		((this.m && this.m.ssids) || []).forEach(function(s) { if (s.up && s.ifname) out = out.concat([ s.ifname ], s.vlans || []); });
+		if (!w || !w.running || !w.fast || document.hidden || !w.samples.length || !this.walkMayFast()) return out;
+		((this.m && this.m.ssids) || []).forEach(function(s) { if (s.up && s.ifname) out.push.apply(out, [ s.ifname ].concat(s.vlans || [])); });
 		return out;
 	},
 
-	/* and their answer: a reading where exactly one of them lists the
-	   client; what it means when none does is the full poll's to say */
-	walkFast: function(assoc, at) {
-		var w = this.walk, c = w ? localCands(w.mac, this.m, assoc, at) : [];
+	/* and their answer (replies[i] for ifs[i], asked at `at`): a reading
+	   where exactly one of them lists the client; what it means when none
+	   does is the full poll's to say */
+	walkFast: function(ifs, replies, at) {
+		var w = this.walk, assoc = Object.create(null);
+		ifs.forEach(function(n, i) { assoc[n] = replies[i]; });
+		var c = w ? localCands(w.mac, this.m, assoc, at) : [];
 		if (c.length !== 1 || !this.walkMayFast() || w.open || !take(w, c[0], localGap())) return;
 		keep(w);
 		if (this.walkShown()) this.paintWalk();
@@ -418,10 +457,10 @@ var METHODS = {
 		var w = this.walk;
 		if (!w || !w.running) return;
 		var t = Math.max(w.seen, Date.now() - w.at);
-		/* nothing is taken while hidden, also a reply to a call made
-		   before; shown again, the gap ends with a reading asked since */
-		w.hidden = !!hidden;
-		if (hidden) miss(w, t, 'hidden');
+		/* nothing is taken while hidden (from is ahead of every reading),
+		   also a reply to a call made before; shown again, the gap ends
+		   with a reading asked since */
+		if (hidden) { miss(w, t, 'hidden'); w.from = Infinity; }
 		else w.from = t;
 		keep(w);
 		if (!hidden && this.walkShown()) this.paintWalk();
@@ -498,9 +537,9 @@ var METHODS = {
 		if (w && w.mac !== mac && w.done) w = null;
 		var phase = other ? 'other' : !w ? 'idle' : w.done ? 'done' : w.running ? 'running' : full(w) ? 'full' : 'paused';
 		var c = this.walkClient(mac), key = [ mac, phase, w ? w.rooms.join('\n') : '' ].join('\n');
-		var act = function(what, label, cls) {
-			return E('button', { 'type': 'button', 'class': 'vt-btn' + (cls ? ' ' + cls : ''), 'click': function() { self.walkDo(what, mac); } }, [ label ]);
-		};
+		var button = function(label, cls, click) { return E('button', { 'type': 'button', 'class': 'vt-btn' + (cls ? ' ' + cls : ''), 'click': click }, [ label ]); };
+		var act = function(what, label, cls) { return button(label, cls, function() { self.walkDo(what, mac); }); };
+		var banner = function(text) { return E('div', { 'class': 'vt-banner vt-banner-muted' }, [ icon('info'), E('span', {}, [ text ]) ]); };
 		if (this.walkKey !== key || !el.walk || !el.drawerBody.contains(el.walk.root)) {
 			this.walkKey = key;
 			el.walk = { rooms: [] };
@@ -508,28 +547,27 @@ var METHODS = {
 				E('span', { 'class': 'vt-drawer-ico' }, [ icon('signal') ]),
 				E('div', { 'class': 'vt-drawer-titles' }, [ E('div', { 'class': 'vt-drawer-name' }, [ _('Wi-Fi walk test') ]), E('div', { 'class': 'vt-drawer-sub' }, [ sens(c ? c.name : fmt.mac(mac)) ]) ])
 			]);
-			var parts = [ E('div', { 'class': 'vt-dactions' }, [
-				E('button', { 'type': 'button', 'class': 'vt-btn vt-btn-ghost', 'click': function() { self.openDrawer('client', mac); } }, [ _('Back to the client') ]) ]) ];
+			var parts = [ E('div', { 'class': 'vt-dactions' }, [ button(_('Back to the client'), 'vt-btn-ghost', function() { self.openDrawer('client', mac); }) ]) ];
 			if (phase === 'other') {
 				var theirs = this.walkClient(w.mac);
 				parts.push(E('p', {}, [].concat(kit.sensFmt(_('A walk test with %s is not finished.'), [ sens(theirs ? theirs.name : fmt.mac(w.mac)) ]))),
 					E('div', { 'class': 'vt-walk-acts' }, [
-						E('button', { 'type': 'button', 'class': 'vt-btn vt-btn-primary', 'click': function() { self.openDrawer('walk', w.mac); } }, [ _('Go to it') ]),
+						button(_('Go to it'), 'vt-btn-primary', function() { self.openDrawer('walk', w.mac); }),
 						act('discard', _('Discard it')) ]));
 			}
 			else if (phase === 'idle') {
 				parts.push(E('p', {}, [ _('Carry this client through your home with this page open on it. Tap a room as you enter it and stay for about half a minute.') ]),
 					E('p', { 'class': 'vt-hint' }, [ _('Keep the screen on: while it is off there are no readings. A paired access point reports about every 10 seconds.') ]),
-					lowPower() ? E('p', { 'class': 'vt-hint' }, [ _('With Low-power router on, this router\'s own Wi-Fi is read every 10 seconds, and paired access points are asked every 30 seconds.') ]) : '',
+					lowPower() ? E('p', { 'class': 'vt-hint' }, [ _('With Low-power router on, this router\'s own Wi-Fi is read every 10 seconds, every 30 seconds after five minutes without a tap, and paired access points are asked every 30 seconds.') ]) : '',
 					E('div', { 'class': 'vt-walk-acts' }, [ act('start', _('Start the walk'), 'vt-btn-primary') ]));
 			}
 			else {
-				if (phase === 'paused') parts.push(E('div', { 'class': 'vt-banner vt-banner-muted' }, [ icon('info'), E('span', {}, [ _('This walk was interrupted. Resuming shows the time in between as a gap.') ]) ]));
-				if (phase === 'full') parts.push(E('div', { 'class': 'vt-banner vt-banner-muted' }, [ icon('info'), E('span', {}, [ _('This walk is as long as it can get. Finish it to keep the results.') ]) ]));
+				if (phase === 'paused') parts.push(banner(_('This walk was interrupted. Resuming shows the time in between as a gap.')));
+				if (phase === 'full') parts.push(banner(_('This walk is as long as it can get. Finish it to keep the results.')));
+				/* the first action of each phase is its main one */
+				var acts = { paused: [ [ 'resume', _('Resume', 'vantage') ], [ 'finish', _('Finish') ] ], full: [ [ 'finish', _('Finish') ] ], done: [ [ 'start', _('New walk') ] ] }[phase];
 				if (phase === 'running') parts.push(el.walk.now = E('div', { 'class': 'vt-walk-now' }), this.walkRooms(w));
-				else parts.push(E('div', { 'class': 'vt-walk-acts' }, phase === 'paused' ? [ act('resume', _('Resume', 'vantage'), 'vt-btn-primary'), act('finish', _('Finish')), act('discard', _('Discard')) ]
-					: phase === 'full' ? [ act('finish', _('Finish'), 'vt-btn-primary'), act('discard', _('Discard')) ]
-					: [ act('start', _('New walk'), 'vt-btn-primary'), act('discard', _('Discard')) ]));
+				else parts.push(E('div', { 'class': 'vt-walk-acts' }, acts.map(function(a, i) { return act(a[0], a[1], i ? '' : 'vt-btn-primary'); }).concat(act('discard', _('Discard')))));
 				parts.push(this.section(_('Timeline'), [ el.walk.line = E('div', { 'class': 'vt-walk-line' }) ]),
 					this.section(_('Rooms'), [ el.walk.sum = E('div', { 'class': 'vt-walk-sum' }) ]));
 				if (phase === 'running') parts.push(E('div', { 'class': 'vt-walk-acts' }, [ act('finish', _('Finish'), 'vt-btn-primary'), act('pause', _('Pause', 'vantage')) ]), this.walkFastBox(w));
@@ -579,7 +617,7 @@ var METHODS = {
 	},
 
 	walkLive: function(w) {
-		var el = this.el.walk, last = w.samples[w.samples.length - 1], src = last ? w.srcs[last[2]] : null, now = Date.now() - w.at;
+		var el = this.el.walk, last = lastSample(w), src = last ? w.srcs[last[2]] : null, now = Date.now() - w.at;
 		var here = w.marks.length ? w.marks[w.marks.length - 1][1] : -1;
 		if (el.now) {
 			dom.content(el.now, !last || w.open ? [
@@ -592,9 +630,15 @@ var METHODS = {
 			el.fast.box.disabled = !may;
 			txt(el.fast.note, may ? '' : lowPower() ? _('Not on a Low-power router, which reads every 10 seconds') : _('Only for clients on this router\'s own Wi-Fi'));
 		}
-		var sum = summary(w);
-		dom.content(el.line, this.walkLine(w, sum));
-		dom.content(el.sum, this.walkSum(w, sum));
+		/* the rooms change only with a reading, a gap or a mark; the
+		   timeline's scale moves on with every poll */
+		var key = [ w.samples.length, w.gaps.length, w.marks.length ].join();
+		if (el.sumKey !== key) {
+			el.sumKey = key;
+			el.sumOf = summary(w);
+			dom.content(el.sum, this.walkSum(w, el.sumOf));
+		}
+		dom.content(el.line, this.walkLine(w, el.sumOf));
 	},
 
 	/* signal over time, a line in its band's colour; a gap is a grey field
@@ -603,14 +647,15 @@ var METHODS = {
 		var end = Math.max(w.seen, 30000), H = 40, s = svgRoot('vt-walk-svg', '0 0 100 ' + H), marks = [];
 		var x = function(t) { return Math.max(0, Math.min(100, t / end * 100)); };
 		var y = function(v) { return Math.max(0, Math.min(H, (TOP_DBM - v) / (TOP_DBM - LOW_DBM) * H)); };
-		var gaps = w.gaps.concat(w.open && w.seen > w.open[0] ? [ [ w.open[0], w.seen, w.open[1] ] ] : []);
+		var gaps = allGaps(w);
 		s.setAttribute('preserveAspectRatio', 'none');
-		gaps.forEach(function(g) { s.appendChild(svgPath('M' + x(g[0]).toFixed(2) + ' 0H' + x(g[1]).toFixed(2) + 'V' + H + 'H' + x(g[0]).toFixed(2) + 'Z', 'vt-walk-gap')); });
+		/* one path each for all gaps and all changes: hundreds of them at most */
+		if (gaps.length) s.appendChild(svgPath(gaps.map(function(g) { return 'M' + x(g[0]).toFixed(2) + ' 0H' + x(g[1]).toFixed(2) + 'V' + H + 'H' + x(g[0]).toFixed(2) + 'Z'; }).join(''), 'vt-walk-gap'));
 		s.appendChild(svgPath('M0 ' + y(insight.WEAK_DBM).toFixed(2) + 'H100', 'vt-spark-thresh'));
-		sum.moves.forEach(function(m) { s.appendChild(svgPath('M' + x(m.t).toFixed(2) + ' 0V' + H, 'vt-walk-move')); });
+		if (sum.moves.length) s.appendChild(svgPath(sum.moves.map(function(m) { return 'M' + x(m.t).toFixed(2) + ' 0V' + H; }).join(''), 'vt-walk-move'));
 		runs(w).forEach(function(r) {
 			var p = r.pts.map(function(q) { return x(q[0]).toFixed(2) + ' ' + y(q[1]).toFixed(2); });
-			s.appendChild(svgPath('M' + p.join('L') + (p.length < 2 ? 'h.01' : ''), 'vt-walk-run vt-spark-' + (r.band || 'x')));
+			s.appendChild(svgPath('M' + p.join('L') + (p.length < 2 ? 'h.01' : ''), 'vt-walk-run vt-spark-' + (LINED.indexOf(r.band) >= 0 ? r.band : 'x')));
 		});
 		w.marks.forEach(function(m, i) {
 			var to = i + 1 < w.marks.length ? w.marks[i + 1][0] : end, n = E('span', { 'class': 'vt-walk-at', 'title': w.rooms[m[1]] }, [ w.rooms[m[1]] ]);
@@ -660,7 +705,6 @@ return baseclass.extend({
 	stop: stop,
 	take: take,
 	mark: mark,
-	miss: miss,
 	pick: pick,
 	note: note,
 	localCands: localCands,

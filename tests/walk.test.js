@@ -185,8 +185,7 @@ function page(fn, store) {
 	c.self = Object.assign(Object.create(walk.methods), { paintWalk() {}, ui: { drawer: null }, el: { drawerBody: {}, drawerSay: { textContent: '' } },
 		m: { radios: [ { id: 'r', channel: 36 } ], ssids: [ { up: true, ifname: 'wl0', vlans: [], radio: 'r', band: '5g', ssid: 'Home' } ], clients: [], accessPoints: [] } });
 	c.assoc = dbm => ({ wl0: [ { mac: MAC, signal: dbm, connected_time: 99 } ] });
-	c.self.fullAt = T0;
-	c.poll = (s, raw) => { c.t = c.self.fullAt = T0 + s * 1000; c.self.walkPoll(raw === undefined ? { assoc: c.assoc(-50), started: c.t, collector: null } : raw); };
+	c.poll = (s, raw) => { c.t = T0 + s * 1000; c.self.walkPoll(raw === undefined ? { assoc: c.assoc(-50), started: c.t, collector: null } : raw); };
 	try { return fn(c); }
 	finally { global.L = saved.L; global.document = saved.document; global.window = saved.window; Date.now = saved.now; }
 }
@@ -246,8 +245,8 @@ test('walk: every 2 s only where asked, for a client on this router, and not on 
 	assert.deepEqual(c.self.walkWants(), [ 'wl0' ]);
 	c.low = true; assert.deepEqual(c.self.walkWants(), []); c.low = false;
 	c.hidden = true; assert.deepEqual(c.self.walkWants(), []); c.hidden = false;
-	c.self.walkFast(c.assoc(-51), T0 + 3000);
-	c.self.walkFast({ wl0: [] }, T0 + 5000);
+	c.self.walkFast([ 'wl0' ], [ c.assoc(-51).wl0 ], T0 + 3000);
+	c.self.walkFast([ 'wl0' ], [ [] ], T0 + 5000);
 	assert.deepEqual([ w.samples.length, w.open ], [ 2, null ], 'not listed: the full poll\'s to say');
 	walk.take(w, ap(A, T0 + 9000, -60, T0), 1e6);
 	assert.deepEqual(c.self.walkWants(), []);
@@ -262,11 +261,11 @@ test('walk: a reply to a call made before the tab was hidden does not end the ga
 	c.poll(1);
 	c.t = T0 + 4000; c.self.walkHidden(true);
 	/* asked at 3 s, back at 5 s */
-	c.t = T0 + 5000; c.self.walkFast(c.assoc(-52), T0 + 3000);
+	c.t = T0 + 5000; c.self.walkFast([ 'wl0' ], [ c.assoc(-52).wl0 ], T0 + 3000);
 	c.self.walkPoll({ assoc: c.assoc(-52), started: T0 + 3000, collector: null });
 	assert.deepEqual([ w.samples.length, w.open ], [ 1, [ 1000, 'hidden' ] ]);
 	c.t = T0 + 9000; c.self.walkHidden(false);
-	c.self.walkFast(c.assoc(-52), T0 + 3000);
+	c.self.walkFast([ 'wl0' ], [ c.assoc(-52).wl0 ], T0 + 3000);
 	c.self.walkPoll({ assoc: c.assoc(-52), started: T0 + 8000, collector: null });
 	assert.deepEqual([ w.samples.length, w.open ], [ 1, [ 1000, 'hidden' ] ], 'open until a reading asked since it was shown');
 	c.poll(10);
@@ -302,6 +301,33 @@ test('walk: on a stable Low-power dashboard a reading every 10 s is no gap', () 
 	const w = c.self.walk;
 	for (const s of [ 1, 11, 21, 31 ]) c.poll(s);
 	assert.deepEqual([ w.samples.length, w.gaps, w.open ], [ 4, [], null ]);
-	c.poll(62, null);
-	assert.deepEqual(w.open, [ 31000, 'missing' ], 'three samples missed');
+	c.poll(70, null);
+	assert.equal(w.open, null, 'an idle poll a tick late');
+	c.poll(72, null);
+	assert.deepEqual(w.open, [ 31000, 'missing' ], 'more than an idle poll and two ticks');
 }));
+
+test('walk: back on this router just after a report, the router\'s reading is taken', () => {
+	const w = fresh();
+	poll(w, 11, { aps: [ ap(A, T0 + 10500, -60, T0) ] });
+	assert.equal(poll(w, 12, { local: [ local(T0 + 11800, -50, '5g', { began: T0 + 11000 }) ] }), true, 'no repeat of another list');
+	assert.deepEqual([ w.gaps, w.open ], [ [], null ]);
+	assert.equal(walk.summary(w).moves.length, 1);
+});
+
+test('walk: a failed poll is a gap for a client on an access point only after a report would be late', () => page(c => {
+	c.self.walkDo('start', MAC);
+	const w = c.self.walk;
+	walk.take(w, ap(A, T0 + 1000, -60, T0), 1e6);
+	c.poll(17, null);
+	assert.equal(w.open, null, '16 s: a report is due every 10 s, late after 35 s');
+	c.poll(40, null);
+	assert.deepEqual(w.open, [ 1000, 'missing' ]);
+}));
+
+test('walk: every band is drawn in a colour app.css has', () => {
+	const css = require('fs').readFileSync(require('path').join(__dirname, '../luci-app-vantage/htdocs/luci-static/resources/vantage/app.css'), 'utf8');
+	const src = require('fs').readFileSync(require('path').join(__dirname, '../luci-app-vantage/htdocs/luci-static/resources/vantage/walk.js'), 'utf8');
+	const lined = JSON.parse(/var LINED = (\[[^\]]*\]);/.exec(src)[1].replace(/'/g, '"'));
+	for (const b of lined.concat('x')) assert.match(css, new RegExp('\\.vt-spark-' + b + ' \\{ --vt-sc:'), b);
+});

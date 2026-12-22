@@ -696,7 +696,8 @@ percent smaller than the text around it so it looks the same size.
   client from room to room. It makes no call of its own kind and changes
   no ACL.
   - **Readings** come from the full poll's samples, every 5 s, every
-    10 s on a stable Low-power dashboard (#331): iwinfo's station lists
+    10 s on a stable Low-power dashboard (#331), every 30 s on one left
+    idle: iwinfo's station lists
     for this router, the collector's reports for paired access points
     (asked every 30 s on a Low-power router). A report counts once, by its
     own time (the answer's less its `age`). Every 2 s is a choice for a
@@ -721,9 +722,10 @@ percent smaller than the text around it so it looks the same size.
     here opens a gap until the next report, since when it moved is not
     known.
   - **Gaps.** None of the lists has the client, a list could not be read,
-    no fresh reading for three samples (15 s, 30 s on a Low-power
-    router; an access point: 35 s, on a Low-power router 95 s), lists that cannot be told apart, a hidden tab, or an
-    interrupted walk. A gap ends with the first reading made after it and
+    no fresh reading for 15 s (on a Low-power router 40 s: an idle poll
+    and two ticks, so a poll a tick late is no gap; an access point: 35
+    s, on a Low-power router 95 s), lists that cannot be told apart, a
+    hidden tab, or an interrupted walk. A gap ends with the first reading made after it and
     is drawn as a field without a line.
   - **Rooms** are marked with buttons of at least 44 px. A reading belongs
     to the room marked before the reading was made. A room shows the

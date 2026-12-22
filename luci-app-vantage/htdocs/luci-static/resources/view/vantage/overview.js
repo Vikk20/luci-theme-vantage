@@ -46,6 +46,8 @@ var FAST_S = kit.FAST_S;
    and the full poll rates them meanwhile */
 var RATES_MAX = 16;
 var RATES_SLOW_MS = 500;
+/* how early a tick still counts as the full poll's, for timer drift */
+var FULL_SLACK_MS = 500;
 /* Low-power router (#101; the Vantage theme's Appearance, data-vt-power):
    links and routes every 5 s, the rest every 10 s on a stable network,
    the slow parts (Wi-Fi state, the radios'
@@ -2181,19 +2183,16 @@ return view.extend(Object.assign({
 		this.takeTraffic(!!st.traffic && st.traffic.every < POLL_S * 1000);
 		/* the walk test's interfaces (walkWants) in the same call, not a
 		   second read of the same station lists (refreshWalk) */
-		var want = this.ratesWant(m), wifs = this.walkWants();
-		want.ifs = want.ifs.concat(wifs.filter(function(n) { return want.ifs.indexOf(n) < 0; }).slice(0, Math.max(0, RATES_MAX - want.ifs.length - want.ports.length)));
+		var want = this.ratesWant(m), wifs = this.fullDue() ? [] : this.walkWants(), room = RATES_MAX - want.ifs.length - want.ports.length;
+		wifs.forEach(function(n) { if (room > 0 && want.ifs.indexOf(n) < 0) { want.ifs.push(n); room--; } });
 		if (!want.ifs.length && !want.ports.length) return Promise.resolve();
 		var read = st.ratesRead = { order: readOrder(this), ignore: new Set() };
 		var p = this.ratesCall = Promise.all(want.ifs.map(function(n) { return L.resolveDefault(callAssoc(n), null); }).concat(want.ports.map(function(n) {
 			return L.resolveDefault(callDev(n), null);
 		}))).then(function(r) {
-			var at = Date.now(), wait = slowWait(at - asked, RATES_SLOW_MS), counters = Object.create(null), assoc = Object.create(null);
+			var at = Date.now(), wait = slowWait(at - asked, RATES_SLOW_MS), counters = Object.create(null);
 			self.ratesWait = wait ? { from: at, until: at + wait } : null;
-			if (wifs.length) {
-				wifs.forEach(function(n) { var i = want.ifs.indexOf(n); if (i >= 0) assoc[n] = r[i]; });
-				self.walkFast(assoc, asked);
-			}
+			if (wifs.length) self.walkFast(want.ifs, r, asked);
 			/* a station's counters from the interface the poll listed it on,
 			   iwinfo's, by that (src): another starts it over (model.rates) */
 			want.ifs.forEach(function(n, i) {
@@ -2236,14 +2235,21 @@ return view.extend(Object.assign({
 	   is every 2 s too, that lane reads them in its own call instead */
 	refreshWalk: function() {
 		if (fastRates() && !lowPower()) return Promise.resolve();
-		var self = this, asked = Date.now(), w = this.walkWait, ifs = this.walkCall ? [] : this.walkWants().slice(0, RATES_MAX);
+		var self = this, asked = Date.now(), w = this.walkWait, ifs = this.walkCall || this.fullDue() ? [] : this.walkWants().slice(0, RATES_MAX);
 		if (!ifs.length || (w && asked >= w.from && asked < w.until)) return Promise.resolve();
 		return this.walkCall = Promise.all(ifs.map(function(n) { return L.resolveDefault(callAssoc(n), null); })).then(function(r) {
-			var at = Date.now(), wait = slowWait(at - asked, RATES_SLOW_MS), assoc = Object.create(null);
+			var at = Date.now(), wait = slowWait(at - asked, RATES_SLOW_MS);
 			self.walkWait = wait ? { from: at, until: at + wait } : null;
-			ifs.forEach(function(n, i) { assoc[n] = r[i]; });
-			self.walkFast(assoc, asked);
+			self.walkFast(ifs, r, asked);
 		}).finally(function() { self.walkCall = null; });
+	},
+
+	/* a full poll is out or due on this tick (the lanes run before it on a
+	   shared one): it reads the station lists itself, so a 2 s lane adds
+	   none of the walk's to its call */
+	fullDue: function() {
+		var since = Date.now() - (this.fullAt || 0);
+		return !!this.fetching || since < 0 || since >= POLL_S * 1000 - FULL_SLACK_MS;
 	},
 
 	/* What the lane reads: the interface each of this router's Wi-Fi

@@ -16,8 +16,10 @@ async function dashboard(c, run) {
 	const before = { L: global.L, document: global.document, window: global.window };
 	const now = Date.now;
 	Object.assign(c, { t: 0, calls: [], hidden: false });
-	Date.now = () => start + c.t * 1000;
-	global.document = { get hidden() { return c.hidden; }, documentElement: { getAttribute: k => k === 'data-vt-rates' ? String(c.rates) : null } };
+	/* c.drift(s): how many ms late the tick at s runs */
+	Date.now = () => start + c.t * 1000 + (c.drift ? c.drift(c.t) : 0);
+	const attrs = { 'data-vt-rates': String(c.rates), 'data-vt-power': c.low ? 'low' : null };
+	global.document = { get hidden() { return c.hidden; }, documentElement: { getAttribute: k => attrs[k] === undefined ? null : attrs[k] } };
 	global.window = { setTimeout: () => 1 };
 	global.L = { env: { sessionid: 'abcdabcd12345678' }, resolveDefault: (p, d) => p.catch(() => d) };
 	const rpc = { declare: o => async (...args) => {
@@ -110,3 +112,23 @@ for (const rates of [ 2, 5 ]) {
 		assert.ok(w.samples.filter(x => w.srcs[x[2]].ap).length >= 3);
 	}));
 }
+
+/* Low-power router, nobody touching the page after the walk began: the
+   full poll every 30 s from 5 min on, on the first tick after that */
+for (const [ name, drift ] of [ [ 'a millisecond late', s => s >= 330 ? 1 : 0 ], [ 'one a millisecond early, so a tick later', s => s === 330 ? -1 : 0 ] ]) {
+	test('walk schedule, Low-power router going idle, its polls ' + name + ': no gap', () => dashboard({ rates: 5, low: true, drift }, async (c, v) => {
+		for (let s = 1; s <= 380; s++) await c.step(s);
+		assert.ok(v.idle(), 'idle by then');
+		const t = v.walk.samples.map(x => x[0]);
+		assert.ok(t.some(x => x > 330000), 'polled while idle: ' + t.slice(-5).join(' '));
+		assert.deepEqual([ v.walk.gaps, v.walk.open ], [ [], null ]);
+	}));
+}
+
+test('walk schedule, Low-power router idle: a poll that really did not come is still a gap', () => dashboard({ rates: 5, low: true }, async (c, v) => {
+	for (let s = 1; s <= 330; s++) await c.step(s);
+	/* the timers stop for a minute */
+	for (let s = 391; s <= 430; s++) await c.step(s);
+	assert.equal(v.walk.gaps.length, 1, JSON.stringify(v.walk.gaps));
+	assert.equal(v.walk.gaps[0][2], 'missing');
+}));
