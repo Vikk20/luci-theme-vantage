@@ -34,12 +34,12 @@ var MAX_ROOMS = 24;
 var MAX_SRCS = 64;
 var ROOM_LEN = 32;
 /* no reading for longer than this is a gap: three polls of this router's
-   own radios; on a Low-power router, where a page left idle is polled
-   every 30 s on the first tick after that (kit.LOW_IDLE_POLL_MS), one idle
-   poll and two ticks, so a poll a tick late is none. Three reports of an
-   access point (the collector fetches one every 10 s at most; on a
-   Low-power router it is asked every 30 s) */
-function localGap() { return lowPower() ? kit.LOW_IDLE_POLL_MS + 2 * kit.POLL_S * 1000 : 3 * kit.POLL_S * 1000; }
+   own radios; while a Low-power router's page was idle since the last
+   reading (polled every 30 s on the first tick after that,
+   kit.LOW_IDLE_POLL_MS), one idle poll and two ticks, so a poll a tick
+   late is none. Three reports of an access point (the collector fetches
+   one every 10 s at most; on a Low-power router it is asked every 30 s) */
+function localGap(idle) { return idle ? kit.LOW_IDLE_POLL_MS + 2 * kit.POLL_S * 1000 : 3 * kit.sampleMs(); }
 var AP_GAP_MS = 35 * 1000;
 var AP_GAP_LOW_MS = 95 * 1000;
 /* a report's time is its answer's less its age in whole seconds, so the
@@ -257,7 +257,7 @@ function note(w, o) {
 	/* where the client is follows from the lists alone, whatever the
 	   last reading's time: the 2 s lane reads none but this router's */
 	w.on = got.src.ap;
-	var limit = got.src.ap || was ? (o.low ? AP_GAP_LOW_MS : AP_GAP_MS) : localGap();
+	var limit = got.src.ap || was ? (o.low ? AP_GAP_LOW_MS : AP_GAP_MS) : localGap(o.idle);
 	if (take(w, got, limit)) return true;
 	/* a bad signal; or it moved, and the report that says so was made
 	   before the last reading here (this router listed it still): when it
@@ -409,12 +409,12 @@ var METHODS = {
 		if (!w || !w.running || !this.m) return;
 		if (!raw) {
 			var t = Date.now() - w.at;
-			if (stale(w, t, this.walkOnAp() ? (lowPower() ? AP_GAP_LOW_MS : AP_GAP_MS) : localGap())) { miss(w, t, 'missing'); keep(w); }
+			if (stale(w, t, this.walkOnAp() ? (lowPower() ? AP_GAP_LOW_MS : AP_GAP_MS) : localGap(this.walkIdle(w)))) { miss(w, t, 'missing'); keep(w); }
 			if (this.walkShown()) this.paintWalk();
 			return;
 		}
 		var aps = raw.collector ? model.collectorAps(raw.collector) : [];
-		var took = note(w, { now: Date.now(), low: lowPower(), localMissing: !!raw.wifiMissing,
+		var took = note(w, { now: Date.now(), low: lowPower(), idle: this.walkIdle(w), localMissing: !!raw.wifiMissing,
 			missing: !!raw.wifiMissing || aps.some(function(a) { return a.state !== 'ok'; }) || (!raw.collector && this.walkOnAp()),
 			local: localCands(w.mac, this.m, raw.assoc, raw.started), aps: apCands(w.mac, aps, this.collectorAt) });
 		if (took || w.open) keep(w);
@@ -428,6 +428,13 @@ var METHODS = {
 
 	/* readings every 2 s: only where asked for, for a client on this
 	   router's own radios, and never on a Low-power router */
+	/* the page was idle (Low-power, no input) at some time since the last
+	   reading: the view's idle(), or its last end (idleEnd) after it */
+	walkIdle: function(w) {
+		var l = lastSample(w);
+		return typeof this.idle === 'function' && (this.idle() || (this.idleEnd || 0) - w.at > (l ? l[0] : w.from));
+	},
+
 	walkMayFast: function() { return !lowPower() && !this.walkOnAp(); },
 
 	/* the interfaces to read every 2 s, [] for none */
@@ -445,7 +452,7 @@ var METHODS = {
 		var w = this.walk, assoc = Object.create(null);
 		ifs.forEach(function(n, i) { assoc[n] = replies[i]; });
 		var c = w ? localCands(w.mac, this.m, assoc, at) : [];
-		if (c.length !== 1 || !this.walkMayFast() || w.open || !take(w, c[0], localGap())) return;
+		if (c.length !== 1 || !this.walkMayFast() || w.open || !take(w, c[0], localGap(false))) return;
 		keep(w);
 		if (this.walkShown()) this.paintWalk();
 	},
@@ -621,7 +628,7 @@ var METHODS = {
 		var here = w.marks.length ? w.marks[w.marks.length - 1][1] : -1;
 		if (el.now) {
 			dom.content(el.now, !last || w.open ? [
-				E('strong', {}, [ fmt.DASH ]), E('span', {}, [ last || w.seen > localGap() ? whyText(w.open ? w.open[1] : 'missing') : '' ]), E('span', { 'class': 'vt-hint' }, [ _('Waiting for a fresh reading') ])
+				E('strong', {}, [ fmt.DASH ]), E('span', {}, [ last || w.seen > localGap(this.walkIdle(w)) ? whyText(w.open ? w.open[1] : 'missing') : '' ]), E('span', { 'class': 'vt-hint' }, [ _('Waiting for a fresh reading') ])
 			] : [ E('strong', { 'class': 'vt-tn' }, [ fmt.dbm(last[1]) ]), bandBadge(src.band), E('span', {}, [ apName(src.name) ]), E('span', { 'class': 'vt-hint vt-tn' }, [ fmt.ago(Math.max(0, now - last[0])) ]) ]);
 		}
 		el.rooms.forEach(function(r) { r.node.setAttribute('aria-pressed', here >= 0 && w.rooms[here] === r.name ? 'true' : 'false'); });

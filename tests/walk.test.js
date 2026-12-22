@@ -182,7 +182,7 @@ function page(fn, store) {
 	const no = () => { throw new Error('no storage'); };
 	global.window = { localStorage: { getItem: () => null }, sessionStorage: c.box === 'none' ? { getItem: no, setItem: no, removeItem: no } :
 		{ getItem: k => k in c.box ? c.box[k] : null, setItem(k, v) { c.box[k] = v; }, removeItem(k) { delete c.box[k]; } } };
-	c.self = Object.assign(Object.create(walk.methods), { paintWalk() {}, ui: { drawer: null }, el: { drawerBody: {}, drawerSay: { textContent: '' } },
+	c.self = Object.assign(Object.create(walk.methods), { idle: () => c.idle, paintWalk() {}, ui: { drawer: null }, el: { drawerBody: {}, drawerSay: { textContent: '' } },
 		m: { radios: [ { id: 'r', channel: 36 } ], ssids: [ { up: true, ifname: 'wl0', vlans: [], radio: 'r', band: '5g', ssid: 'Home' } ], clients: [], accessPoints: [] } });
 	c.assoc = dbm => ({ wl0: [ { mac: MAC, signal: dbm, connected_time: 99 } ] });
 	c.poll = (s, raw) => { c.t = T0 + s * 1000; c.self.walkPoll(raw === undefined ? { assoc: c.assoc(-50), started: c.t, collector: null } : raw); };
@@ -295,16 +295,29 @@ test('walk: the room buttons keep their places when one is tapped', () => page(c
 	} finally { global.E = E; }
 }));
 
-test('walk: on a stable Low-power dashboard a reading every 10 s is no gap', () => page(c => {
+for (const idle of [ false, true ]) test('walk: on a stable Low-power dashboard ' + (idle ? 'left idle' : 'in use') + ' a reading every 10 s is no gap', () => page(c => {
 	c.low = true;
 	c.self.walkDo('start', MAC);
 	const w = c.self.walk;
 	for (const s of [ 1, 11, 21, 31 ]) c.poll(s);
 	assert.deepEqual([ w.samples.length, w.gaps, w.open ], [ 4, [], null ]);
-	c.poll(70, null);
-	assert.equal(w.open, null, 'an idle poll a tick late');
-	c.poll(72, null);
-	assert.deepEqual(w.open, [ 31000, 'missing' ], 'more than an idle poll and two ticks');
+	c.idle = idle;
+	const ok = idle ? 71 : 61;
+	c.poll(ok, null);
+	assert.equal(w.open, null, idle ? 'an idle poll a tick late' : 'three polls');
+	c.poll(ok + 1, null);
+	assert.deepEqual(w.open, [ 31000, 'missing' ], idle ? 'more than an idle poll and two ticks' : 'more than three polls');
+}));
+
+test('walk: a Low-power page touched again after idle keeps the idle allowance for the reading it missed', () => page(c => {
+	c.low = true;
+	c.self.walkDo('start', MAC);
+	const w = c.self.walk;
+	c.poll(1);
+	c.t = T0 + 20000;
+	c.self.idleEnd = c.t;
+	c.poll(38);
+	assert.deepEqual([ w.samples.length, w.gaps, w.open ], [ 2, [], null ]);
 }));
 
 test('walk: back on this router just after a report, the router\'s reading is taken', () => {

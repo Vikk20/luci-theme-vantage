@@ -26,6 +26,8 @@ async function dashboard(c, run) {
 		const { object, method } = o;
 		const params = Object.fromEntries((o.params || []).map((k, i) => [ k, args[i] ]));
 		c.calls.push({ object, method, params });
+		/* c.down(s): the router answers nothing on that tick */
+		if (c.down && c.down(c.t)) throw new Error('timeout');
 		if (object === 'session') return params.object === 'luci-app-vantage-aps-view' || !params.object ? (params.object ? true : { ubus: {} }) : false;
 		const poll = 1 + Math.floor(c.t / 5);
 		const { result } = handleUbus({ params: [ '', object, method, params ] }, { baseS: start / 1000 - 5, tick: poll }, { scenario: 'ap', poll });
@@ -124,6 +126,14 @@ for (const [ name, drift ] of [ [ 'a millisecond late', s => s >= 330 ? 1 : 0 ],
 		assert.deepEqual([ v.walk.gaps, v.walk.open ], [ [], null ]);
 	}));
 }
+
+/* in use, every full poll failing for half a minute: three missed
+   polls are a gap, as without Low-power */
+for (const back of [ 65, 70 ]) test('walk schedule, Low-power router in use: polls failing from 35 s and back at ' + back + ' s are a gap', () => dashboard({ rates: 5, low: true, down: s => s >= 35 && s < back }, async (c, v) => {
+	for (let s = 1; s <= back + 5; s++) { if (s % 10 === 0) v.inputAt = Date.now(); await c.step(s); }
+	assert.ok(!v.idle());
+	assert.deepEqual(v.walk.gaps, [ [ 30000, back * 1000, 'missing' ] ]);
+}));
 
 test('walk schedule, Low-power router idle: a poll that really did not come is still a gap', () => dashboard({ rates: 5, low: true }, async (c, v) => {
 	for (let s = 1; s <= 330; s++) await c.step(s);

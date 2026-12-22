@@ -2473,11 +2473,13 @@ return view.extend(Object.assign({
 		return lowPower() && Date.now() - (this.inputAt || 0) > LOW_IDLE_MS;
 	},
 
-	/* input: the page is watched; back from idle, live at once (unless
+	/* input: the page is watched; back from idle (idleEnd: when, for the
+	   walk test's gaps), live at once (unless
 	   LuCI's refresh is paused: its resume asks) */
 	noteInput: function() {
 		var was = this.idle();
 		this.inputAt = Date.now();
+		if (was) this.idleEnd = this.inputAt;
 		if (was && (typeof poll.active !== 'function' || poll.active())) this.refresh();
 	},
 
