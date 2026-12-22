@@ -33,10 +33,12 @@ var MAX_MARKS = 200;
 var MAX_ROOMS = 24;
 var MAX_SRCS = 64;
 var ROOM_LEN = 32;
-/* no reading for longer than this is a gap: three polls of this router's
-   own radios, three reports of an access point (the collector fetches one
-   every 10 s at most; on a Low-power router it is asked every 30 s) */
-var LOCAL_GAP_MS = 15 * 1000;
+/* no reading for longer than this is a gap: three samples of this
+   router's own radios (every 5 s, every 10 s on a stable Low-power
+   dashboard: kit.sampleMs), three reports of an access point (the
+   collector fetches one every 10 s at most; on a Low-power router it is
+   asked every 30 s) */
+function localGap() { return 3 * kit.sampleMs(); }
 var AP_GAP_MS = 35 * 1000;
 var AP_GAP_LOW_MS = 95 * 1000;
 /* a report's time is its answer's less its age in whole seconds, so the
@@ -45,6 +47,10 @@ var SAME_REPORT_MS = 5 * 1000;
 /* two associations that began this close together: which is the later one
    is not known */
 var OVERLAP_MS = 3 * 1000;
+/* two readings of this router's lists are 2 s apart at least, less what
+   a browser's timers drift by */
+var STEP_MS = kit.FAST_S * 1000;
+var JITTER_MS = 250;
 var BANDS = [ '2g', '5g', '6g', '60g' ];
 /* why there is no reading: not read or no report, the client on none of
    the lists, two lists that both may hold it, the tab hidden, the walk
@@ -58,12 +64,14 @@ function record(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 
 /* A walk: { v, sid, mac, at (when it began, ms), seen (its last event),
    from (a reading older than this is not taken), fast, running,
+   on (the access point the last full poll found the client on, '' for
+   this router, null before one did), hidden (the tab is),
    rooms: [ name ], marks: [ [ ms, room ] ], srcs: [ { ap (its id, '' for
    this router), name, band, channel, ssid } ], samples: [ [ ms, dBm, src ] ],
    gaps: [ [ from, to, why ] ], open: [ from, why ] or null }. The times in
    the lists are from `at` on */
 function create(mac, sid, now) {
-	return { v: 1, sid: sid, mac: mac, at: now, seen: 0, from: 0, fast: false, running: true, rooms: [], marks: [], srcs: [], samples: [], gaps: [], open: null };
+	return { v: 1, sid: sid, mac: mac, at: now, seen: 0, from: 0, fast: false, running: true, on: null, hidden: false, rooms: [], marks: [], srcs: [], samples: [], gaps: [], open: null };
 }
 
 function full(w) {
@@ -93,6 +101,7 @@ function resume(w, now) {
 	if (full(w)) return;
 	if (now < w.at + w.seen) now = w.at + w.seen;   /* a clock stepped back */
 	w.running = true;
+	w.on = null;
 	w.from = now - w.at;
 	miss(w, w.from, 'paused');
 }
@@ -103,9 +112,9 @@ function sameSrc(a, b) { return a.ap === b.ap && a.name === b.name && a.band ===
    before the walk (or its resume); limit: what is a gap since the last */
 function take(w, r, limit) {
 	var t = Math.round(r.at - w.at), last = w.samples[w.samples.length - 1], i;
-	if (!w.running || full(w) || t < w.from || !whole(r.signal, -120, -1)) return false;
+	if (!w.running || w.hidden || full(w) || t < w.from || !whole(r.signal, -120, -1)) return false;
 	/* the same reading again: a report still there, or the poll just after the 2 s lane */
-	if (last && (t <= last[0] || (!r.src.ap && t - last[0] < 1000) || (r.src.ap && w.srcs[last[2]].ap === r.src.ap && t - last[0] < SAME_REPORT_MS))) return false;
+	if (last && (t <= last[0] || (!r.src.ap && t - last[0] < STEP_MS - JITTER_MS) || (r.src.ap && w.srcs[last[2]].ap === r.src.ap && t - last[0] < SAME_REPORT_MS))) return false;
 	if (!w.open && t - (last ? last[0] : w.from) > limit) miss(w, t, 'missing');
 	if (w.open) {
 		if (t > w.open[0]) w.gaps.push([ w.open[0], t, w.open[1] ]);
@@ -131,6 +140,8 @@ function mark(w, name, now) {
 	if (last && last[1] === i) return false;
 	w.marks.push([ t, i ]);
 	w.seen = t;
+	/* the last mark there is room for ends the walk, as the last sample does */
+	if (full(w)) stop(w, w.at + t);
 	return true;
 }
 
@@ -194,17 +205,24 @@ function apCands(mac, aps, at) {
 /* One poll: o.local and o.aps are the two lists above, o.missing says that
    a list could not be read, o.now when, o.low the Low-power router */
 function note(w, o) {
-	if (!w.running) return false;
+	if (!w.running || w.hidden) return false;
 	var t = o.now - w.at, last = w.samples[w.samples.length - 1], apGap = o.low ? AP_GAP_LOW_MS : AP_GAP_MS;
-	var all = o.local.concat(o.aps), got = pick(all);
+	var all = o.local.concat(o.aps), got = pick(all), was = last ? w.srcs[last[2]].ap : null;
 	/* this router's list failed and the client was on it: an access
 	   point that still lists it says nothing of now */
-	if (got && got.src.ap && o.localMissing && last && !w.srcs[last[2]].ap) got = null, all = [];
-	if (!got) { miss(w, t, all.length ? 'overlap' : o.missing ? 'missing' : 'gone'); return false; }
+	if (got && got.src.ap && o.localMissing && last && !was) got = null, all = [];
+	if (!got) { w.on = null; miss(w, t, all.length ? 'overlap' : o.missing ? 'missing' : 'gone'); return false; }
 	if (!whole(got.signal, -120, -1)) { miss(w, t, 'missing'); return false; }
-	if (take(w, got, got.src.ap || (last && w.srcs[last[2]].ap) ? apGap : LOCAL_GAP_MS)) return true;
+	/* where the client is follows from the lists alone, whatever the
+	   last reading's time: the 2 s lane reads none but this router's */
+	w.on = got.src.ap;
+	if (take(w, got, got.src.ap || was ? apGap : localGap())) return true;
+	/* it moved, and the report that says so was made before the last
+	   reading here (this router listed it still): when it moved is not
+	   known, so a gap until the next report */
+	if (last && was !== got.src.ap) { miss(w, t, 'missing'); return false; }
 	/* a report seen before: a gap only once it is old */
-	if (w.running && !w.open && t - (last ? last[0] : w.from) > (got.src.ap ? apGap : LOCAL_GAP_MS)) miss(w, t, 'missing');
+	if (w.running && !w.open && t - (last ? last[0] : w.from) > (got.src.ap ? apGap : localGap())) miss(w, t, 'missing');
 	w.seen = Math.max(w.seen, t);
 	return false;
 }
@@ -348,7 +366,7 @@ var METHODS = {
 		if (!w || !w.running || !this.m) return;
 		if (!raw) {
 			var t = Date.now() - w.at, last = w.samples[w.samples.length - 1];
-			if (t - Math.max(w.from, last ? last[0] : 0) > LOCAL_GAP_MS) { miss(w, t, 'missing'); keep(w); }
+			if (!w.hidden && t - Math.max(w.from, last ? last[0] : 0) > localGap()) { miss(w, t, 'missing'); keep(w); }
 			if (this.walkShown()) this.paintWalk();
 			return;
 		}
@@ -359,9 +377,17 @@ var METHODS = {
 		if (took || w.open) keep(w);
 	},
 
+	/* on an access point, by the last reading or by the last full poll */
 	walkOnAp: function() {
 		var w = this.walk, last = w && w.samples[w.samples.length - 1];
-		return !!(last && w.srcs[last[2]].ap);
+		return !!(w && (w.on || (last && w.srcs[last[2]].ap)));
+	},
+
+	/* a full poll is out or due on this tick: it reads the same station
+	   lists, so the 2 s lane leaves them to it */
+	walkFullDue: function() {
+		var since = Date.now() - (this.fullAt || 0);
+		return !!this.fetching || since < 0 || since >= kit.POLL_S * 1000 - JITTER_MS * 2;
 	},
 
 	/* readings every 2 s: only where asked for, for a client on this
@@ -371,7 +397,7 @@ var METHODS = {
 	/* the interfaces to read every 2 s (walkLane), [] for none */
 	walkWants: function() {
 		var w = this.walk, out = [];
-		if (!w || !w.running || !w.fast || document.hidden || !w.samples.length || !this.walkMayFast()) return out;
+		if (!w || !w.running || !w.fast || w.hidden || document.hidden || !w.samples.length || !this.walkMayFast() || this.walkFullDue()) return out;
 		((this.m && this.m.ssids) || []).forEach(function(s) { if (s.up && s.ifname) out = out.concat([ s.ifname ], s.vlans || []); });
 		return out;
 	},
@@ -380,7 +406,7 @@ var METHODS = {
 	   client; what it means when none does is the full poll's to say */
 	walkFast: function(assoc, at) {
 		var w = this.walk, c = w ? localCands(w.mac, this.m, assoc, at) : [];
-		if (c.length !== 1 || !this.walkMayFast() || w.open || !take(w, c[0], LOCAL_GAP_MS)) return;
+		if (c.length !== 1 || !this.walkMayFast() || w.open || !take(w, c[0], localGap())) return;
 		keep(w);
 		if (this.walkShown()) this.paintWalk();
 	},
@@ -392,6 +418,9 @@ var METHODS = {
 		var w = this.walk;
 		if (!w || !w.running) return;
 		var t = Math.max(w.seen, Date.now() - w.at);
+		/* nothing is taken while hidden, also a reply to a call made
+		   before; shown again, the gap ends with a reading asked since */
+		w.hidden = !!hidden;
 		if (hidden) miss(w, t, 'hidden');
 		else w.from = t;
 		keep(w);
@@ -491,6 +520,7 @@ var METHODS = {
 			else if (phase === 'idle') {
 				parts.push(E('p', {}, [ _('Carry this client through your home with this page open on it. Tap a room as you enter it and stay for about half a minute.') ]),
 					E('p', { 'class': 'vt-hint' }, [ _('Keep the screen on: while it is off there are no readings. A paired access point reports about every 10 seconds.') ]),
+					lowPower() ? E('p', { 'class': 'vt-hint' }, [ _('With Low-power router on, this router\'s own Wi-Fi is read every 10 seconds, and paired access points are asked every 30 seconds.') ]) : '',
 					E('div', { 'class': 'vt-walk-acts' }, [ act('start', _('Start the walk'), 'vt-btn-primary') ]));
 			}
 			else {
@@ -512,8 +542,12 @@ var METHODS = {
 	},
 
 	walkRooms: function(w) {
-		var self = this, list = w.rooms.slice();
-		[ _('Living room'), _('Kitchen'), _('Bedroom'), _('Bathroom'), _('Office'), _('Hallway') ].forEach(function(n) { if (list.indexOf(n) < 0 && list.length < MAX_ROOMS) list.push(n); });
+		/* the usual rooms first, always in their places, then the others
+		   in the order added: a tap never moves a button */
+		var self = this, list = [ _('Living room'), _('Kitchen'), _('Bedroom'), _('Bathroom'), _('Office'), _('Hallway') ].filter(function(n) {
+			return w.rooms.indexOf(n) >= 0 || w.rooms.length < MAX_ROOMS;
+		});
+		w.rooms.forEach(function(n) { if (list.indexOf(n) < 0) list.push(n); });
 		var input = E('input', { 'type': 'text', 'class': 'vt-rename-input', 'maxlength': String(ROOM_LEN), 'autocomplete': 'off', 'aria-label': _('Another room'), 'placeholder': _('Another room') });
 		this.el.walk.rooms = list.map(function(n) {
 			var b = E('button', { 'type': 'button', 'class': 'vt-btn vt-walk-room', 'aria-pressed': 'false', 'click': function() { self.walkMark(n); } }, [ n ]);
@@ -549,14 +583,14 @@ var METHODS = {
 		var here = w.marks.length ? w.marks[w.marks.length - 1][1] : -1;
 		if (el.now) {
 			dom.content(el.now, !last || w.open ? [
-				E('strong', {}, [ fmt.DASH ]), E('span', {}, [ last || w.seen > LOCAL_GAP_MS ? whyText(w.open ? w.open[1] : 'missing') : '' ]), E('span', { 'class': 'vt-hint' }, [ _('Waiting for a fresh reading') ])
+				E('strong', {}, [ fmt.DASH ]), E('span', {}, [ last || w.seen > localGap() ? whyText(w.open ? w.open[1] : 'missing') : '' ]), E('span', { 'class': 'vt-hint' }, [ _('Waiting for a fresh reading') ])
 			] : [ E('strong', { 'class': 'vt-tn' }, [ fmt.dbm(last[1]) ]), bandBadge(src.band), E('span', {}, [ apName(src.name) ]), E('span', { 'class': 'vt-hint vt-tn' }, [ fmt.ago(Math.max(0, now - last[0])) ]) ]);
 		}
 		el.rooms.forEach(function(r) { r.node.setAttribute('aria-pressed', here >= 0 && w.rooms[here] === r.name ? 'true' : 'false'); });
 		if (el.fast) {
 			var may = this.walkMayFast();
 			el.fast.box.disabled = !may;
-			txt(el.fast.note, may ? '' : lowPower() ? _('Not on a Low-power router') : _('Only for clients on this router\'s own Wi-Fi'));
+			txt(el.fast.note, may ? '' : lowPower() ? _('Not on a Low-power router, which reads every 10 seconds') : _('Only for clients on this router\'s own Wi-Fi'));
 		}
 		var sum = summary(w);
 		dom.content(el.line, this.walkLine(w, sum));
@@ -620,6 +654,7 @@ return baseclass.extend({
 	KEY: KEY,
 	MAX_SAMPLES: MAX_SAMPLES,
 	MAX_ROOMS: MAX_ROOMS,
+	MAX_MARKS: MAX_MARKS,
 	create: create,
 	resume: resume,
 	stop: stop,

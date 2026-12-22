@@ -124,8 +124,9 @@
  *   string literals without a scheme or with http/https/mailto/tel (after
  *   removing the whitespace and control characters browsers ignore),
  *   L.url(...)/L.resource(...) (also via .apply/.call),
+ *   as the href of a download link alone (E('a', { download, href })),
  *   URL.createObjectURL(new Blob([ ... ], { type: 'application/json' })) with
- *   that literal type (never HTML or SVG), a concatenation or
+ *   that literal type (never HTML or SVG; never to navigate), a concatenation or
  *   template whose first part is a literal starting with '/x', '#', '?', './'
  *   or '../', or is L.url(...), and anything traced to those.
  *
@@ -394,6 +395,9 @@ function parseKind(kind) {
 		const k = kind.indexOf(':', 4);
 		return { base: 'obj', prop: kind.slice(4, k), inner: kind.slice(k + 1) };
 	}
+	/* the href of a download link (E('a', { href, download })): a URL,
+	   or also a JSON blob's (jsonBlob) */
+	if (kind === 'download') return { base: 'url', download: true };
 	return { base: kind };
 }
 const NUMERIC = new Set(['num', 'key', 'style']);
@@ -981,7 +985,7 @@ class Program {
 		if (K.base === 'url') {
 			if (cn && /^L\.(url|resource)(\.apply|\.call)?$/.test(cn)) return true;
 			/* a file to download: only of a type no browser runs as a page */
-			if (plainPath && recvText === 'URL' && name === 'createObjectURL' && args.length === 1)
+			if (K.download && plainPath && recvText === 'URL' && name === 'createObjectURL' && args.length === 1)
 				return this.jsonBlob(u, args[0][0], args[0][1]);
 		}
 		if (K.base === 'fn') {
@@ -1443,7 +1447,7 @@ function scanUnit(prog, u, report) {
 
 	/* anim: the attribute is set on an SVG animation element (E() tag), or
 	   the element is unknown (setAttribute/dom.attr: viaSet) */
-	const attrValue = (name, vs, ve, what, viaSet, anim) => {
+	const attrValue = (name, vs, ve, what, viaSet, anim, download) => {
 		/* HTML attribute names are case-insensitive (setAttribute lowercases
 		   them); setAttributeNS takes a qualified name 'prefix:local' */
 		const n = String(name).toLowerCase(), local = n.replace(/^[^:]*:/, '');
@@ -1456,6 +1460,7 @@ function scanUnit(prog, u, report) {
 		}
 		let kind = null, desc = '';
 		if (/^on/.test(local)) { kind = viaSet ? 'literal' : 'fn'; desc = viaSet ? 'a string literal (inline handler source)' : 'a function (a string becomes inline script)'; }
+		else if (download && n === 'href') { kind = 'download'; desc = 'a safe URL or a JSON blob\'s (a download link)'; }
 		else if (URL_ATTRS.has(n) || URL_ATTRS.has(local)) { kind = 'url'; desc = 'a safe URL (literal, L.url(), or anchored concatenation)'; }
 		else if (local === 'srcdoc') { kind = 'const'; desc = 'constant markup'; }
 		else if (local === 'style') { kind = 'style'; desc = 'a literal or literal/number concatenation'; }
@@ -1481,12 +1486,15 @@ function scanUnit(prog, u, report) {
 		return name;
 	};
 
-	const attrObject = (as, ae, what, anim) => {
-		for (const en of prog.objEntries(u, as, ae)) {
+	/* tag: E()'s, where known. Only <a download> takes a blob's URL */
+	const attrObject = (as, ae, what, anim, tag) => {
+		const entries = prog.objEntries(u, as, ae);
+		const download = tag === 'a' && entries.some((en) => en.kind === 'value' && String(en.key).toLowerCase() === 'download');
+		for (const en of entries) {
 			if (en.kind === 'spread') flag(en.at, 'dom-attr', `${what}: attribute object uses spread (keys cannot be checked)`, [en.at]);
 			else if (en.kind === 'computed') flag(en.at, 'dom-attr', `${what}: attribute object uses a computed key \`${text(en.at, u.match[en.at] + 1)}\``, [en.at]);
 			else if (en.kind === 'accessor' || en.kind === 'unknown') flag(en.at, 'dom-attr', `${what}: attribute object entry cannot be checked`, [en.at]);
-			else if (en.kind === 'value' || en.kind === 'shorthand') attrValue(en.key, en.vs, en.ve, what, false, anim);
+			else if (en.kind === 'value' || en.kind === 'shorthand') attrValue(en.key, en.vs, en.ve, what, false, anim, download);
 			else if (en.kind === 'method' && !/^on/i.test(en.key) && (anim || URL_ATTRS.has(en.key.toLowerCase()) || en.key.toLowerCase() === 'style'))
 				flag(en.at, 'dom-attr', `${what}: '${en.key}' is a method`, [en.at]);
 		}
@@ -1500,7 +1508,7 @@ function scanUnit(prog, u, report) {
 		if (args.length < 2) return;
 		const [as, ae] = args[1];
 		if (isP(T[as], '{') && u.match[as] === ae - 1) {
-			attrObject(as, ae, what, anim);
+			attrObject(as, ae, what, anim, name);
 			content(i, args[2], what);
 		} else if (ae - as === 1 && isId(T[as], 'null')) {
 			/* create() treats a null attrs as data=null and ignores the rest */

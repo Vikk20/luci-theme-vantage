@@ -1977,7 +1977,7 @@ msgid "Not kept on this device"
 msgstr ""
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/walk.js
-msgid "Not on a Low-power router"
+msgid "Not on a Low-power router, which reads every 10 seconds"
 msgstr ""
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/hero.js
@@ -3178,6 +3178,10 @@ msgstr "WLAN-Netzwerke"
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Wireless settings"
 msgstr "WLAN-Einstellungen"
+
+#: luci-app-vantage/htdocs/luci-static/resources/vantage/walk.js
+msgid "With Low-power router on, this router's own Wi-Fi is read every 10 seconds, and paired access points are asked every 30 seconds."
+msgstr ""
 
 #: luci-app-vantage/htdocs/luci-static/resources/vantage/drawer.js
 msgid "Your name for this device"

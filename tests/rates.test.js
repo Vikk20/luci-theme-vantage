@@ -723,6 +723,8 @@ test('client rates and a walk test both every 2 s: each station list read once, 
 	const w = c.self.walk = walk.create(A, 'abcd1234', c.t);
 	walk.take(w, { at: c.t, began: c.t - 60000, signal: -55, src: { ap: '', name: '', band: '5g', channel: null, ssid: 'S-wl0' } }, 15000);
 	w.fast = true;
+	/* a full poll began with this one (walkFullDue: the lane leaves its ticks alone) */
+	c.self.fullAt = c.t;
 	c.t += 2000;
 	c.asked = [];
 	await c.self.refreshWalk();

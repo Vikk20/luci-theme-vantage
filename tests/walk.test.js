@@ -185,7 +185,8 @@ function page(fn, store) {
 	c.self = Object.assign(Object.create(walk.methods), { paintWalk() {}, ui: { drawer: null }, el: { drawerBody: {}, drawerSay: { textContent: '' } },
 		m: { radios: [ { id: 'r', channel: 36 } ], ssids: [ { up: true, ifname: 'wl0', vlans: [], radio: 'r', band: '5g', ssid: 'Home' } ], clients: [], accessPoints: [] } });
 	c.assoc = dbm => ({ wl0: [ { mac: MAC, signal: dbm, connected_time: 99 } ] });
-	c.poll = (s, raw) => { c.t = T0 + s * 1000; c.self.walkPoll(raw === undefined ? { assoc: c.assoc(-50), started: c.t, collector: null } : raw); };
+	c.self.fullAt = T0;
+	c.poll = (s, raw) => { c.t = c.self.fullAt = T0 + s * 1000; c.self.walkPoll(raw === undefined ? { assoc: c.assoc(-50), started: c.t, collector: null } : raw); };
 	try { return fn(c); }
 	finally { global.L = saved.L; global.document = saved.document; global.window = saved.window; Date.now = saved.now; }
 }
@@ -252,4 +253,55 @@ test('walk: every 2 s only where asked, for a client on this router, and not on 
 	assert.deepEqual(c.self.walkWants(), []);
 	c.self.walkPause();
 	assert.deepEqual([ w.running, c.self.walkWants() ], [ false, [] ]);
+}));
+
+test('walk: a reply to a call made before the tab was hidden does not end the gap, nor one that comes while hidden', () => page(c => {
+	c.self.walkDo('start', MAC);
+	const w = c.self.walk;
+	w.fast = true;
+	c.poll(1);
+	c.t = T0 + 4000; c.self.walkHidden(true);
+	/* asked at 3 s, back at 5 s */
+	c.t = T0 + 5000; c.self.walkFast(c.assoc(-52), T0 + 3000);
+	c.self.walkPoll({ assoc: c.assoc(-52), started: T0 + 3000, collector: null });
+	assert.deepEqual([ w.samples.length, w.open ], [ 1, [ 1000, 'hidden' ] ]);
+	c.t = T0 + 9000; c.self.walkHidden(false);
+	c.self.walkFast(c.assoc(-52), T0 + 3000);
+	c.self.walkPoll({ assoc: c.assoc(-52), started: T0 + 8000, collector: null });
+	assert.deepEqual([ w.samples.length, w.open ], [ 1, [ 1000, 'hidden' ] ], 'open until a reading asked since it was shown');
+	c.poll(10);
+	assert.deepEqual([ w.gaps, w.open ], [ [ [ 1000, 10000, 'hidden' ] ], null ]);
+}));
+
+test('walk: the last room mark there is room for stops the walk, as the last sample does', () => {
+	const w = fresh();
+	for (let i = 0; i < walk.MAX_MARKS; i++) assert.equal(walk.mark(w, 'Room ' + (i % 2), T0 + i * 1000), true);
+	assert.deepEqual([ walk.full(w), w.running, w.open && w.open[1] ], [ true, false, 'paused' ]);
+	assert.equal(poll(w, 300, { local: [ local(T0 + 300000, -50) ] }), false);
+	walk.resume(w, T0 + 301000);
+	assert.equal(w.running, false);
+});
+
+test('walk: the room buttons keep their places when one is tapped', () => page(c => {
+	const E = global.E;
+	global.E = (tag, attrs, kids) => ({ tag, attrs, kids, setAttribute() {} });
+	try {
+		c.self.walk = walk.create(MAC, SID, T0);
+		const names = () => { c.self.el.walk = {}; c.self.walkRooms(c.self.walk); return c.self.el.walk.rooms.map(r => r.name); };
+		const first = names();
+		c.self.walkMark('Kitchen');
+		assert.deepEqual(names(), first);
+		c.self.walkMark('Attic');
+		assert.deepEqual(names(), first.concat('Attic'));
+	} finally { global.E = E; }
+}));
+
+test('walk: on a stable Low-power dashboard a reading every 10 s is no gap', () => page(c => {
+	c.low = true;
+	c.self.walkDo('start', MAC);
+	const w = c.self.walk;
+	for (const s of [ 1, 11, 21, 31 ]) c.poll(s);
+	assert.deepEqual([ w.samples.length, w.gaps, w.open ], [ 4, [], null ]);
+	c.poll(62, null);
+	assert.deepEqual(w.open, [ 31000, 'missing' ], 'three samples missed');
 }));

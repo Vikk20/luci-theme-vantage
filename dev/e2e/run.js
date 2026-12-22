@@ -993,7 +993,8 @@ async function runSuite(driver, baseUrl) {
 				kitchen.click();
 				const input = document.querySelector('.vt-walk-add input');
 				input.value = 'Attic';
-				await new Promise(r => setTimeout(r, 1100));
+				/* two readings of this router's lists are 2 s apart at least */
+				await new Promise(r => setTimeout(r, 2100));
 				await window.__vantageTriggerPoll();
 				await frame();
 				const typed = document.querySelector('.vt-walk-add input') === input && input.value === 'Attic';
