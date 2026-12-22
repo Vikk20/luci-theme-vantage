@@ -127,13 +127,67 @@ for (const [ name, drift ] of [ [ 'a millisecond late', s => s >= 330 ? 1 : 0 ],
 	}));
 }
 
+/* Input wakes the view between the early tick and its retry. The wait
+   was idle even though the view is active when the reading arrives. */
+test('walk schedule: waking after an early idle tick keeps a continuous trace', () =>
+	dashboard({ rates: 5, low: true, drift: s => s === 330 ? -1 : 0 }, async (c, v) => {
+		for (let s = 1; s <= 331; s++) await c.step(s);
+		assert.ok(v.idle());
+		v.noteInput();
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(v.idle(), false);
+		assert.ifError(v.st.lastErr);
+		assert.deepEqual(v.walk.samples.slice(-2).map(p => p[0]), [ 300000, 331000 ]);
+		assert.deepEqual([ v.walk.gaps, v.walk.open ], [ [], null ]);
+		assert.equal(load('vantage.walk').runs(v.walk).length, 1);
+	}));
+
+/* The chart and export must agree on both ends of a missing interval. */
+function checkOutage(w, last, back) {
+	const walk = load('vantage.walk'), runs = walk.runs(w);
+	assert.equal(w.open, null);
+	assert.equal(runs.length, 2, 'no line across the outage');
+	assert.equal(runs[0].pts.at(-1)[0], last * 1000);
+	assert.equal(runs[1].pts[0][0], back * 1000);
+	assert.deepEqual(walk.exported(w, false).gaps, [ { from: last, to: back, why: 'missing' } ]);
+}
+
 /* in use, every full poll failing for half a minute: three missed
    polls are a gap, as without Low-power */
 for (const back of [ 65, 70 ]) test('walk schedule, Low-power router in use: polls failing from 35 s and back at ' + back + ' s are a gap', () => dashboard({ rates: 5, low: true, down: s => s >= 35 && s < back }, async (c, v) => {
-	for (let s = 1; s <= back + 5; s++) { if (s % 10 === 0) v.inputAt = Date.now(); await c.step(s); }
+	const failed = [];
+	for (let s = 1; s <= back + 5; s++) {
+		if (s % 10 === 0) v.inputAt = Date.now();
+		const calls = await c.step(s);
+		if (c.down(s) && calls.length) {
+			assert.equal(v.st.lastErr?.message, 'no answer');
+			failed.push(s);
+		}
+	}
+	assert.deepEqual(failed, back === 65 ? [ 35, 40, 45, 50, 55, 60 ] : [ 35, 40, 45, 50, 55, 60, 65 ]);
+	assert.ifError(v.st.lastErr);
 	assert.ok(!v.idle());
 	assert.deepEqual(v.walk.gaps, [ [ 30000, back * 1000, 'missing' ] ]);
+	checkOutage(v.walk, 30, back);
 }));
+
+test('walk schedule, Low-power router idle: one failed read breaks the trace and export', () =>
+	dashboard({ rates: 5, low: true, down: s => s > 330 && s < 390 }, async (c, v) => {
+		for (let s = 1; s <= 330; s++) await c.step(s);
+		assert.ok(v.idle());
+		assert.ifError(v.st.lastErr);
+		for (let s = 331; s < 390; s++) {
+			const calls = await c.step(s);
+			if (s === 360) {
+				assert.ok(calls.some(r => r.object === 'system' && r.method === 'info'));
+				assert.equal(v.st.lastErr?.message, 'no answer');
+			}
+			else assert.deepEqual(calls, [], 'idle tick ' + s);
+		}
+		await c.step(390);
+		assert.ifError(v.st.lastErr);
+		checkOutage(v.walk, 330, 390);
+	}));
 
 test('walk schedule, Low-power router idle: a poll that really did not come is still a gap', () => dashboard({ rates: 5, low: true }, async (c, v) => {
 	for (let s = 1; s <= 330; s++) await c.step(s);
