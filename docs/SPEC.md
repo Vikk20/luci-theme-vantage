@@ -713,7 +713,9 @@ percent smaller than the text around it so it looks the same size.
   - **Which list has the client.** An access point can list a station for
     minutes after it left. Where several lists hold it, the association
     that began last counts, by `connected`. Two that began within 3 s, or
-    one that does not say, give no reading. This router's own lists are
+    one that does not say, give no reading. Once the list the client was
+    on is missing or has dropped it, an older association on another list
+    is one left from before: a gap, not a move. This router's own lists are
     read together, so there the stronger link counts (Wi-Fi 7). Where the
     client is is the full poll's to decide, from the lists alone, not from
     the time of the last reading: once it found the client on an access
@@ -722,9 +724,10 @@ percent smaller than the text around it so it looks the same size.
     here opens a gap until the next report, since when it moved is not
     known.
   - **Gaps.** None of the lists has the client, a list could not be read,
-    no fresh reading for 15 s (on a Low-power router 40 s: an idle poll
-    and two ticks, so a poll a tick late is no gap; an access point: 35
-    s, on a Low-power router 95 s), lists that cannot be told apart, a
+    no fresh reading for 15 s (on a Low-power router 30 s, or 40 s where
+    the page was idle since the last one: an idle poll and two ticks, so a
+    poll a tick late is no gap; an access point: 35 s, on a Low-power
+    router 95 s), lists that cannot be told apart, a
     hidden tab, or an interrupted walk. A gap ends with the first reading made after it and
     is drawn as a field without a line.
   - **Rooms** are marked with buttons of at least 44 px. A reading belongs

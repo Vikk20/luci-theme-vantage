@@ -43,6 +43,28 @@ test('walk: A still lists a client that moved to B: one change, no way back', ()
 	assert.equal(w.samples.length, 3);
 });
 
+test('walk: an older association left on another list is no move once the client\'s own list is gone', () => {
+	const old = T0 - 60000, now = T0 + 1000;
+	const stale = { router: s => ({ local: [ local(T0 + s * 1000, -82, '5g', { began: old }) ] }), B: s => ({ aps: [ ap(B, T0 + s * 1000, -80, old) ] }) };
+	for (const k of Object.keys(stale)) for (const missing of [ true, false ]) {
+		const w = fresh(), on = stale[k](5);
+		poll(w, 6, { local: on.local || [], aps: [ ap(A, T0 + 5000, -50, now) ].concat(on.aps || []) });
+		assert.equal(poll(w, 70, Object.assign({ missing }, stale[k](70))), false);
+		assert.deepEqual([ w.samples.length, walk.summary(w).moves, w.open ], [ 1, [], [ 5000, missing ? 'missing' : 'gone' ] ], k);
+		/* A's report is back: read again, still no move */
+		assert.equal(poll(w, 76, { aps: [ ap(A, T0 + 75000, -52, now) ] }), true);
+		assert.deepEqual(walk.summary(w).moves, []);
+	}
+	/* it did move: A listed it a little longer, so its last reading there
+	   is later than the new association. Taken, also with A's report gone */
+	for (const o of [ { local: [ local(T0 + 20000, -60, '5g', { began: T0 + 12000 }) ] }, { aps: [ ap(B, T0 + 20000, -60, T0 + 12000) ] } ]) {
+		const w = fresh();
+		poll(w, 15, { aps: [ ap(A, T0 + 14000, -70, now) ] });
+		assert.equal(poll(w, 20, Object.assign({ missing: true }, o)), true);
+		assert.equal(walk.summary(w).moves.length, 1);
+	}
+});
+
 test('walk: lists that cannot be told apart give no reading', () => {
 	const w = fresh();
 	poll(w, 5, { local: [ local(T0 + 5000, -50) ] });

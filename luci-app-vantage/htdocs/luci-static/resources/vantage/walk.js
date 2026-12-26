@@ -71,12 +71,13 @@ function record(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 /* A walk: { v, sid, mac, at (when it began, ms), seen (its last event),
    from (a reading older than this is not taken), fast, running,
    on (the access point the last full poll found the client on, '' for
-   this router, null before one did), rooms: [ name ], marks: [ [ ms, room ] ], srcs: [ { ap (its id, '' for
+   this router, null before one did), began (when that association began,
+   ms, null where not known), rooms: [ name ], marks: [ [ ms, room ] ], srcs: [ { ap (its id, '' for
    this router), name, band, channel, ssid } ], samples: [ [ ms, dBm, src ] ],
    gaps: [ [ from, to, why ] ], open: [ from, why ] or null }. The times in
    the lists are from `at` on */
 function create(mac, sid, now) {
-	return { v: 1, sid: sid, mac: mac, at: now, seen: 0, from: 0, fast: false, running: true, on: null, rooms: [], marks: [], srcs: [], samples: [], gaps: [], open: null };
+	return { v: 1, sid: sid, mac: mac, at: now, seen: 0, from: 0, fast: false, running: true, on: null, began: null, rooms: [], marks: [], srcs: [], samples: [], gaps: [], open: null };
 }
 
 function full(w) {
@@ -127,15 +128,13 @@ function resume(w, now) {
 	if (full(w)) return;
 	if (now < w.at + w.seen) now = w.at + w.seen;   /* a clock stepped back */
 	w.running = true;
-	w.on = null;
+	w.on = w.began = null;
 	w.from = now - w.at;
 	miss(w, w.from, 'paused');
 }
 
 function sameSrc(a, b) { return a.ap === b.ap && a.name === b.name && a.band === b.band && a.channel === b.channel && a.ssid === b.ssid; }
 
-/* a reading: { at (ms), signal, src }. Taken once, in order, and not from
-   before the walk (or its resume); limit: what is a gap since the last */
 /* the same reading again: a report still there, or this router's lists
    read again within the 2 s step */
 function repeat(w, t, src) {
@@ -147,6 +146,8 @@ function repeat(w, t, src) {
 	return lastAp(w) === src.ap && t - last[0] < (src.ap ? SAME_REPORT_MS : STEP_MS - JITTER_MS);
 }
 
+/* a reading: { at (ms), signal, src }. Taken once, in order, and not from
+   before the walk (or its resume); limit: what is a gap since the last */
 function take(w, r, limit) {
 	var t = Math.round(r.at - w.at), i;
 	if (!w.running || full(w) || t < w.from || !whole(r.signal, -120, -1) || repeat(w, t, r.src)) return false;
@@ -249,6 +250,12 @@ function note(w, o) {
 		got = null;
 		all = [];
 	}
+	/* the list it was on is gone or holds it no more, and this one has an
+	   older association: left from before, no move */
+	if (got && was !== null && got.src.ap !== was && got.began != null && w.began != null && w.began - got.began >= OVERLAP_MS) {
+		got = null;
+		all = [];
+	}
 	if (!got) {
 		w.on = null;
 		miss(w, t, all.length ? 'overlap' : o.missing ? 'missing' : 'gone');
@@ -257,6 +264,7 @@ function note(w, o) {
 	/* where the client is follows from the lists alone, whatever the
 	   last reading's time: the 2 s lane reads none but this router's */
 	w.on = got.src.ap;
+	w.began = got.began;
 	var limit = got.src.ap || was ? (o.low ? AP_GAP_LOW_MS : AP_GAP_MS) : localGap(o.idle);
 	if (take(w, got, limit)) return true;
 	/* a bad signal; or it moved, and the report that says so was made
@@ -426,8 +434,6 @@ var METHODS = {
 		return !!(w && (w.on || lastAp(w)));
 	},
 
-	/* readings every 2 s: only where asked for, for a client on this
-	   router's own radios, and never on a Low-power router */
 	/* the page was idle (Low-power, no input) at some time since the last
 	   reading: the view's idle(), or its last end (idleEnd) after it */
 	walkIdle: function(w) {
@@ -435,6 +441,8 @@ var METHODS = {
 		return typeof this.idle === 'function' && (this.idle() || (this.idleEnd || 0) - w.at > (l ? l[0] : w.from));
 	},
 
+	/* readings every 2 s: only where asked for, for a client on this
+	   router's own radios, and never on a Low-power router */
 	walkMayFast: function() { return !lowPower() && !this.walkOnAp(); },
 
 	/* the interfaces to read every 2 s, [] for none */
